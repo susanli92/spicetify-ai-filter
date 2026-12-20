@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.8
+// VERSION: 0.8.9
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.8";
+  const VERSION = "0.8.9";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -43,7 +43,8 @@
     srcDeezer: false,           // Deezer 专辑风格 + BPM 补充（经 Spicetify CORS 代理）
     srcMusicBrainz: false,      // MusicBrainz 社区风格（很慢：1 次/秒）
     srcDiscogs: false,          // Discogs 细分风格（电子乐很准，需要 Token，很慢）
-    srcEssentia: true,          // Essentia 本地听试听片段：400 种 Discogs 细分风格 + 情绪（免费，在本机运行）
+    srcEssentia: true,
+    essBatchOnCpu: false,       // 没有 WebGL 加速时也批量跑 Essentia（会很卡）          // Essentia 本地听试听片段：400 种 Discogs 细分风格 + 情绪（免费，在本机运行）
     lastfmKey: "",
     discogsToken: "",
     // AI
@@ -1143,7 +1144,12 @@
         T.start("Essentia 本地听歌", need.length);
         try { await essentiaInit((m) => onProgress("Essentia：" + m)); }
         catch (e) { notify("Essentia 加载失败，先跳过这个来源：" + e.message, true); T.finish("Essentia 本地听歌"); return; }
-        await pool(need, 2, async (r) => {
+        if (essSlowBackend() && !settings.essBatchOnCpu) {
+          notify("你的电脑没开 WebGL 显卡加速，批量跑 Essentia 会让 Spotify 卡住，已跳过批量；正在听的歌单首分析仍可用", true);
+          T.finish("Essentia 本地听歌"); return;
+        }
+        await pool(need, 1, async (r) => {
+          await essBreathe(600);
           try {
             const info = await fetchTrackInfo(r.id);
             const url = info?.previewUrl || (await previewFromEmbed(r.id));
@@ -1671,7 +1677,7 @@
         const v = frames.get(i);
         try { last = ex.compute(ex.vectorToArray(v)); } finally { try { v.delete(); } catch (_) {} }
         mel.push(last.melSpectrum);
-        if (i % 120 === 119) await sleep(0);
+        if (i % 40 === 39) await essBreathe(4);
       }
     } finally { frames.delete(); }
     return { melSpectrum: mel, frameSize: mel.length, melBandsSize: 96, patchSize: 187 };
@@ -1695,22 +1701,42 @@
     essQueue = run.catch(() => {});
     return run;
   }
+  // 让 Spotify 界面先喘口气：你在切页面/点东西时，Essentia 自动暂停几秒
+  let essPauseUntil = 0;
+  const essPauseFor = (ms) => { essPauseUntil = Math.max(essPauseUntil, Date.now() + ms); };
+  try {
+    Platform.History.listen(() => essPauseFor(6000));
+    document.addEventListener("pointerdown", () => essPauseFor(3000), true);
+    document.addEventListener("wheel", () => essPauseFor(1500), { capture: true, passive: true });
+  } catch (_) {}
+  async function essBreathe(ms = 16) {
+    await sleep(ms);
+    while (Date.now() < essPauseUntil) await sleep(250);
+  }
   async function essentiaAnalyzeOnce(bytes) {
     const e = await essentiaInit();
+    await essBreathe(0);
     const audio = await decodeTo16k(bytes);
     if (audio.length < 16000 * 5) return null;
     const f = await essFeatures(e, audio);
+    const tf = window.tf;
+    try { tf?.engine?.().startScope(); } catch (_) {}
+    try {
+    await essBreathe(30);
     const disc = colAvg(await e.discogs.predict({ ...f, patchSize: 128 }, true));
     let styles = disc.map((v, i) => [ESS_LABELS[i], v]).sort((a, b) => b[1] - a[1]);
     const strong = styles.filter(([, v]) => v >= 0.1).slice(0, 5);
     styles = (strong.length ? strong : styles.slice(0, 2)).map(([l, v]) => [l, Math.round(v * 100) / 100]);
     const mood = {};
     for (const [name, col, key] of ESS_MOODS) {
+      await essBreathe(30);
       const pr = colAvg(await e.moods[name].predict({ ...f, patchSize: 187 }, true));
       mood[key] = Math.round(pr[col] * 100) / 100;
     }
     return { styles, mood };
+    } finally { try { tf?.engine?.().endScope(); } catch (_) {} }
   }
+  const essSlowBackend = () => { try { return window.tf?.getBackend?.() === "cpu"; } catch (_) { return false; } };
   // 变成风格来源用的标签：只取风格名（Electronic---Tech House -> tech house），情绪超过 0.6 的加英文情绪词
   function essTags(ess) {
     if (!ess) return [];
