@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.9
+// VERSION: 0.9.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.9";
+  const VERSION = "0.9.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -43,8 +43,6 @@
     srcDeezer: false,           // Deezer 专辑风格 + BPM 补充（经 Spicetify CORS 代理）
     srcMusicBrainz: false,      // MusicBrainz 社区风格（很慢：1 次/秒）
     srcDiscogs: false,          // Discogs 细分风格（电子乐很准，需要 Token，很慢）
-    srcEssentia: true,
-    essBatchOnCpu: false,       // 没有 WebGL 加速时也批量跑 Essentia（会很卡）          // Essentia 本地听试听片段：400 种 Discogs 细分风格 + 情绪（免费，在本机运行）
     lastfmKey: "",
     discogsToken: "",
     // AI
@@ -734,7 +732,6 @@
       moods: [],
       scenes: [],
       aiTags: null,
-      ess: null,
       camelot: null,
       vocal: null,
     };
@@ -810,7 +807,7 @@
   const GENRE_SOURCES = [
     ["spotifyTrack", "Spotify（单曲）"], ["spotifyArtist", "Spotify（艺人）"], ["everynoise", "EveryNoise（艺人）"],
     ["lastfmTrack", "Last.fm（单曲）"], ["lastfmArtist", "Last.fm（艺人）"], ["deezer", "Deezer（专辑）"],
-    ["musicbrainz", "MusicBrainz"], ["discogs", "Discogs"], ["essentia", "Essentia（音频）"], ["ai", "AI 听歌"],
+    ["musicbrainz", "MusicBrainz"], ["discogs", "Discogs"], ["ai", "AI 听歌"],
   ];
   // 按当前勾选的来源算出这首歌的风格
   function recomputeGenres(r) {
@@ -858,7 +855,7 @@
     const enabled = {
       spotifyTrack: settings.srcSpotifyTrack, spotifyArtist: settings.srcSpotifyArtist, everynoise: settings.srcEveryNoise,
       lastfmArtist: settings.srcLastfmArtist, lastfmTrack: settings.srcLastfmTrack, deezer: settings.srcDeezer,
-      musicbrainz: settings.srcMusicBrainz, discogs: settings.srcDiscogs, essentia: settings.srcEssentia,
+      musicbrainz: settings.srcMusicBrainz, discogs: settings.srcDiscogs, essentia: false,
     };
     r.genreSrc = {};
     for (const [srcName, list] of Object.entries(r.genresBy)) {
@@ -951,13 +948,11 @@
       r.f = c.f || null;
       r.metaMiss = c.metaMiss || 0;
       r.fMiss = c.fMiss || 0;
-      r.ess = c.ess || null;
-      r.essMiss = c.essMiss || 0;
       r.genresBy = { ...(c.genresBy || {}) };
     }
     const tagCache = await dbGetMany("tags", ids);
     for (const [id, t] of tagCache) { const r = byId.get(id); if (r) r.aiTags = t; }
-    const save = (r) => pendingWrites.tracks.push([r.id, { meta: r.meta, f: r.f, metaMiss: r.metaMiss || 0, fMiss: r.fMiss || 0, ess: r.ess || null, essMiss: r.essMiss || 0, genresBy: r.genresBy, ts: Date.now() }]);
+    const save = (r) => pendingWrites.tracks.push([r.id, { meta: r.meta, f: r.f, metaMiss: r.metaMiss || 0, fMiss: r.fMiss || 0, genresBy: r.genresBy, ts: Date.now() }]);
     const flushTimer = setInterval(() => { flushWrites(); }, 3000);
     const T = makeTracker(onProgress);
 
@@ -1137,29 +1132,6 @@
           T.tick("MusicBrainz", part.length);
         }
         T.finish("MusicBrainz");
-      })());
-      if (settings.srcEssentia) slow.push((async () => {
-        const need = tracks.filter((r) => !r.ess && !fresh(r.essMiss));
-        if (!need.length) return;
-        T.start("Essentia 本地听歌", need.length);
-        try { await essentiaInit((m) => onProgress("Essentia：" + m)); }
-        catch (e) { notify("Essentia 加载失败，先跳过这个来源：" + e.message, true); T.finish("Essentia 本地听歌"); return; }
-        if (essSlowBackend() && !settings.essBatchOnCpu) {
-          notify("你的电脑没开 WebGL 显卡加速，批量跑 Essentia 会让 Spotify 卡住，已跳过批量；正在听的歌单首分析仍可用", true);
-          T.finish("Essentia 本地听歌"); return;
-        }
-        await pool(need, 1, async (r) => {
-          await essBreathe(600);
-          try {
-            const info = await fetchTrackInfo(r.id);
-            const url = info?.previewUrl || (await previewFromEmbed(r.id));
-            const bytes = url ? await fetchAudioBytes(url) : null;
-            const ess = bytes ? await essentiaAnalyzeBytes(bytes) : null;
-            if (ess) { r.ess = ess; r.genresBy.essentia = essTags(ess); } else r.essMiss = Date.now();
-          } catch (e) { r.essMiss = Date.now(); WARN("Essentia 分析失败", r.name, e); }
-          save(r); T.tick("Essentia 本地听歌");
-        }, isCancelled);
-        T.finish("Essentia 本地听歌");
       })());
       if (settings.srcDiscogs && settings.discogsToken) slow.push((async () => {
         const need = tracks.filter((r) => r.album?.name && !r.genresBy.discogs);
@@ -1610,149 +1582,6 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Essentia.js：在本机直接听 30 秒试听，给出 400 种 Discogs 细分风格 + 情绪
-   * 模型来自巴塞罗那 UPF 音乐科技组（MTG），非商业免费使用
-   * ------------------------------------------------------------------ */
-  const ESS_LABELS = ["Blues---Boogie Woogie", "Blues---Chicago Blues", "Blues---Country Blues", "Blues---Delta Blues", "Blues---Electric Blues", "Blues---Harmonica Blues", "Blues---Jump Blues", "Blues---Louisiana Blues", "Blues---Modern Electric Blues", "Blues---Piano Blues", "Blues---Rhythm & Blues", "Blues---Texas Blues", "Children's---Educational", "Children's---Nursery Rhymes", "Children's---Story", "Classical---Baroque", "Classical---Choral", "Classical---Classical", "Classical---Contemporary", "Classical---Impressionist", "Classical---Medieval", "Classical---Modern", "Classical---Neo-Classical", "Classical---Neo-Romantic", "Classical---Opera", "Classical---Post-Modern", "Classical---Renaissance", "Classical---Romantic", "Electronic---Abstract", "Electronic---Acid", "Electronic---Acid House", "Electronic---Acid Jazz", "Electronic---Ambient", "Electronic---Bassline", "Electronic---Beatdown", "Electronic---Berlin-School", "Electronic---Big Beat", "Electronic---Bleep", "Electronic---Breakbeat", "Electronic---Breakcore", "Electronic---Breaks", "Electronic---Broken Beat", "Electronic---Chillwave", "Electronic---Chiptune", "Electronic---Dance-pop", "Electronic---Dark Ambient", "Electronic---Darkwave", "Electronic---Deep House", "Electronic---Deep Techno", "Electronic---Disco", "Electronic---Disco Polo", "Electronic---Donk", "Electronic---Downtempo", "Electronic---Drone", "Electronic---Drum n Bass", "Electronic---Dub", "Electronic---Dub Techno", "Electronic---Dubstep", "Electronic---Dungeon Synth", "Electronic---EBM", "Electronic---Electro", "Electronic---Electro House", "Electronic---Electroclash", "Electronic---Euro House", "Electronic---Euro-Disco", "Electronic---Eurobeat", "Electronic---Eurodance", "Electronic---Experimental", "Electronic---Freestyle", "Electronic---Future Jazz", "Electronic---Gabber", "Electronic---Garage House", "Electronic---Ghetto", "Electronic---Ghetto House", "Electronic---Glitch", "Electronic---Goa Trance", "Electronic---Grime", "Electronic---Halftime", "Electronic---Hands Up", "Electronic---Happy Hardcore", "Electronic---Hard House", "Electronic---Hard Techno", "Electronic---Hard Trance", "Electronic---Hardcore", "Electronic---Hardstyle", "Electronic---Hi NRG", "Electronic---Hip Hop", "Electronic---Hip-House", "Electronic---House", "Electronic---IDM", "Electronic---Illbient", "Electronic---Industrial", "Electronic---Italo House", "Electronic---Italo-Disco", "Electronic---Italodance", "Electronic---Jazzdance", "Electronic---Juke", "Electronic---Jumpstyle", "Electronic---Jungle", "Electronic---Latin", "Electronic---Leftfield", "Electronic---Makina", "Electronic---Minimal", "Electronic---Minimal Techno", "Electronic---Modern Classical", "Electronic---Musique Concrète", "Electronic---Neo Trance", "Electronic---Neofolk", "Electronic---New Age", "Electronic---New Beat", "Electronic---New Wave", "Electronic---Noise", "Electronic---Nu-Disco", "Electronic---Power Electronics", "Electronic---Progressive Breaks", "Electronic---Progressive House", "Electronic---Progressive Trance", "Electronic---Psy-Trance", "Electronic---Rhythmic Noise", "Electronic---Schranz", "Electronic---Sound Collage", "Electronic---Speed Garage", "Electronic---Speedcore", "Electronic---Synth-pop", "Electronic---Synthwave", "Electronic---Tech House", "Electronic---Tech Trance", "Electronic---Techno", "Electronic---Trance", "Electronic---Tribal", "Electronic---Tribal House", "Electronic---Trip Hop", "Electronic---Tropical House", "Electronic---UK Garage", "Electronic---Vaporwave", "Folk, World, & Country---African", "Folk, World, & Country---Bluegrass", "Folk, World, & Country---Cajun", "Folk, World, & Country---Canzone Napoletana", "Folk, World, & Country---Celtic", "Folk, World, & Country---Country", "Folk, World, & Country---Fado", "Folk, World, & Country---Flamenco", "Folk, World, & Country---Folk", "Folk, World, & Country---Gamelan", "Folk, World, & Country---Gospel", "Folk, World, & Country---Hawaiian", "Folk, World, & Country---Highlife", "Folk, World, & Country---Hillbilly", "Folk, World, & Country---Hindustani", "Folk, World, & Country---Honky Tonk", "Folk, World, & Country---Indian Classical", "Folk, World, & Country---Klezmer", "Folk, World, & Country---Laïkó", "Folk, World, & Country---Nordic", "Folk, World, & Country---Pacific", "Folk, World, & Country---Polka", "Folk, World, & Country---Raï", "Folk, World, & Country---Romani", "Folk, World, & Country---Soukous", "Folk, World, & Country---Séga", "Folk, World, & Country---Volksmusik", "Folk, World, & Country---Zouk", "Folk, World, & Country---Éntekhno", "Funk / Soul---Afrobeat", "Funk / Soul---Bayou Funk", "Funk / Soul---Boogie", "Funk / Soul---Contemporary R&B", "Funk / Soul---Disco", "Funk / Soul---Free Funk", "Funk / Soul---Funk", "Funk / Soul---Gospel", "Funk / Soul---Neo Soul", "Funk / Soul---New Jack Swing", "Funk / Soul---P.Funk", "Funk / Soul---Psychedelic", "Funk / Soul---Rhythm & Blues", "Funk / Soul---Soul", "Funk / Soul---Swingbeat", "Funk / Soul---UK Street Soul", "Hip Hop---Bass Music", "Hip Hop---Boom Bap", "Hip Hop---Bounce", "Hip Hop---Britcore", "Hip Hop---Cloud Rap", "Hip Hop---Conscious", "Hip Hop---Crunk", "Hip Hop---Cut-up/DJ", "Hip Hop---DJ Battle Tool", "Hip Hop---Electro", "Hip Hop---G-Funk", "Hip Hop---Gangsta", "Hip Hop---Grime", "Hip Hop---Hardcore Hip-Hop", "Hip Hop---Horrorcore", "Hip Hop---Instrumental", "Hip Hop---Jazzy Hip-Hop", "Hip Hop---Miami Bass", "Hip Hop---Pop Rap", "Hip Hop---Ragga HipHop", "Hip Hop---RnB/Swing", "Hip Hop---Screw", "Hip Hop---Thug Rap", "Hip Hop---Trap", "Hip Hop---Trip Hop", "Hip Hop---Turntablism", "Jazz---Afro-Cuban Jazz", "Jazz---Afrobeat", "Jazz---Avant-garde Jazz", "Jazz---Big Band", "Jazz---Bop", "Jazz---Bossa Nova", "Jazz---Contemporary Jazz", "Jazz---Cool Jazz", "Jazz---Dixieland", "Jazz---Easy Listening", "Jazz---Free Improvisation", "Jazz---Free Jazz", "Jazz---Fusion", "Jazz---Gypsy Jazz", "Jazz---Hard Bop", "Jazz---Jazz-Funk", "Jazz---Jazz-Rock", "Jazz---Latin Jazz", "Jazz---Modal", "Jazz---Post Bop", "Jazz---Ragtime", "Jazz---Smooth Jazz", "Jazz---Soul-Jazz", "Jazz---Space-Age", "Jazz---Swing", "Latin---Afro-Cuban", "Latin---Baião", "Latin---Batucada", "Latin---Beguine", "Latin---Bolero", "Latin---Boogaloo", "Latin---Bossanova", "Latin---Cha-Cha", "Latin---Charanga", "Latin---Compas", "Latin---Cubano", "Latin---Cumbia", "Latin---Descarga", "Latin---Forró", "Latin---Guaguancó", "Latin---Guajira", "Latin---Guaracha", "Latin---MPB", "Latin---Mambo", "Latin---Mariachi", "Latin---Merengue", "Latin---Nueva Cancion", "Latin---Pachanga", "Latin---Porro", "Latin---Ranchera", "Latin---Reggaeton", "Latin---Rumba", "Latin---Salsa", "Latin---Samba", "Latin---Son", "Latin---Son Montuno", "Latin---Tango", "Latin---Tejano", "Latin---Vallenato", "Non-Music---Comedy", "Non-Music---Dialogue", "Non-Music---Education", "Non-Music---Field Recording", "Non-Music---Interview", "Non-Music---Monolog", "Non-Music---Poetry", "Non-Music---Political", "Non-Music---Promotional", "Non-Music---Radioplay", "Non-Music---Religious", "Non-Music---Speech", "Non-Music---Spoken Word", "Pop---Ballad", "Pop---Bollywood", "Pop---Bubblegum", "Pop---Chanson", "Pop---City Pop", "Pop---Europop", "Pop---Indie Pop", "Pop---J-pop", "Pop---K-pop", "Pop---Kayōkyoku", "Pop---Light Music", "Pop---Music Hall", "Pop---Novelty", "Pop---Parody", "Pop---Schlager", "Pop---Vocal", "Reggae---Calypso", "Reggae---Dancehall", "Reggae---Dub", "Reggae---Dub Poetry", "Reggae---Lovers Rock", "Reggae---Ragga", "Reggae---Reggae", "Reggae---Reggae-Pop", "Reggae---Rocksteady", "Reggae---Roots Reggae", "Reggae---Ska", "Reggae---Soca", "Rock---AOR", "Rock---Acid Rock", "Rock---Acoustic", "Rock---Alternative Rock", "Rock---Arena Rock", "Rock---Art Rock", "Rock---Atmospheric Black Metal", "Rock---Avantgarde", "Rock---Beat", "Rock---Black Metal", "Rock---Blues Rock", "Rock---Brit Pop", "Rock---Classic Rock", "Rock---Coldwave", "Rock---Country Rock", "Rock---Crust", "Rock---Death Metal", "Rock---Deathcore", "Rock---Deathrock", "Rock---Doo Wop", "Rock---Doom Metal", "Rock---Dream Pop", "Rock---Emo", "Rock---Ethereal", "Rock---Experimental", "Rock---Folk Metal", "Rock---Folk Rock", "Rock---Funeral Doom Metal", "Rock---Funk Metal", "Rock---Garage Rock", "Rock---Glam", "Rock---Goregrind", "Rock---Goth Rock", "Rock---Gothic Metal", "Rock---Grindcore", "Rock---Grunge", "Rock---Hard Rock", "Rock---Hardcore", "Rock---Heavy Metal", "Rock---Indie Rock", "Rock---Industrial", "Rock---Krautrock", "Rock---Lo-Fi", "Rock---Lounge", "Rock---Math Rock", "Rock---Melodic Death Metal", "Rock---Melodic Hardcore", "Rock---Metalcore", "Rock---Mod", "Rock---Neofolk", "Rock---New Wave", "Rock---No Wave", "Rock---Noise", "Rock---Noisecore", "Rock---Nu Metal", "Rock---Oi", "Rock---Parody", "Rock---Pop Punk", "Rock---Pop Rock", "Rock---Pornogrind", "Rock---Post Rock", "Rock---Post-Hardcore", "Rock---Post-Metal", "Rock---Post-Punk", "Rock---Power Metal", "Rock---Power Pop", "Rock---Power Violence", "Rock---Prog Rock", "Rock---Progressive Metal", "Rock---Psychedelic Rock", "Rock---Psychobilly", "Rock---Pub Rock", "Rock---Punk", "Rock---Rock & Roll", "Rock---Rockabilly", "Rock---Shoegaze", "Rock---Ska", "Rock---Sludge Metal", "Rock---Soft Rock", "Rock---Southern Rock", "Rock---Space Rock", "Rock---Speed Metal", "Rock---Stoner Rock", "Rock---Surf", "Rock---Symphonic Rock", "Rock---Technical Death Metal", "Rock---Thrash", "Rock---Twist", "Rock---Viking Metal", "Rock---Yé-Yé", "Stage & Screen---Musical", "Stage & Screen---Score", "Stage & Screen---Soundtrack", "Stage & Screen---Theme"];
-  const ESS_CDN = "https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/";
-  const ESS_MODELS = "https://raw.githubusercontent.com/MTG/essentia.js/819c00e8f034dc709e3d330ed8ac9ed37dfdb767/examples/demos/";
-  const ESS_DISCOGS_URL = ESS_MODELS + "discogs-autotagging/views/src/audio/model-tfjs/model.json";
-  const ESS_MOODS = [["mood_happy", 0, "happy"], ["mood_sad", 1, "sad"], ["mood_relaxed", 1, "relaxed"], ["mood_aggressive", 0, "aggressive"]];
-  function loadScript(src) {
-    return new Promise((resolve, reject) => {
-      if ([...document.scripts].some((x) => x.src === src)) return resolve();
-      const el = document.createElement("script");
-      el.src = src; el.async = true;
-      const t = setTimeout(() => reject(new Error("加载超时：" + src)), 45000);
-      el.onload = () => { clearTimeout(t); resolve(); };
-      el.onerror = () => { clearTimeout(t); reject(new Error("加载失败：" + src)); };
-      document.head.appendChild(el);
-    });
-  }
-  let essPromise = null, essBroken = "", essBrokenAt = 0;
-  function essentiaInit(onStep = () => {}) {
-    if (essPromise) return essPromise;
-    if (essBroken && Date.now() - essBrokenAt < 10 * 60 * 1000) return Promise.reject(new Error(essBroken));
-    essPromise = (async () => {
-      onStep("加载 Essentia 和 TensorFlow.js…");
-      if (!window.tf) await loadScript("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js");
-      if (!window.EssentiaWASM) await loadScript(ESS_CDN + "essentia-wasm.web.js");
-      if (!window.EssentiaModel) await loadScript(ESS_CDN + "essentia.js-model.umd.js");
-      try { await window.tf.setBackend("webgl"); } catch (_) {}
-      await window.tf.ready();
-      const wasm = await window.EssentiaWASM({ locateFile: (f) => ESS_CDN + f });
-      const extractor = new window.EssentiaModel.EssentiaTFInputExtractor(wasm, "musicnn", false);
-      onStep("下载风格模型（约 45 MB，只下载一次）…");
-      const discogs = new window.EssentiaModel.TensorflowMusiCNN(window.tf, ESS_DISCOGS_URL);
-      await discogs.initialize();
-      const moods = {};
-      for (const [name] of ESS_MOODS) {
-        onStep(`下载情绪模型 ${name}…`);
-        moods[name] = new window.EssentiaModel.TensorflowMusiCNN(window.tf, `${ESS_MODELS}mood-classifiers/models/${name}-musicnn-msd-2/model.json`);
-        await moods[name].initialize();
-      }
-      LOG("Essentia 就绪，TF 后端：", window.tf.getBackend());
-      return { extractor, discogs, moods };
-    })().catch((e) => { essPromise = null; essBroken = e.message; essBrokenAt = Date.now(); WARN("Essentia 初始化失败", e); throw e; });
-    return essPromise;
-  }
-  // MP3 字节 -> 16kHz 单声道
-  async function decodeTo16k(bytes) {
-    const ctx = new OfflineAudioContext(1, 16000 * 45, 16000);
-    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    const buf = await ctx.decodeAudioData(ab);
-    if (buf.numberOfChannels === 1) return buf.getChannelData(0);
-    const out = new Float32Array(buf.length);
-    for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < out.length; i++) out[i] += d[i] / buf.numberOfChannels; }
-    return out;
-  }
-  // 逐帧算特征，中途让出主线程，避免卡住 Spotify 界面
-  async function essFeatures(e, audio) {
-    const ex = e.extractor;
-    const frames = ex.essentia.FrameGenerator(audio, 512, 256);
-    const mel = [];
-    let last = null;
-    try {
-      for (let i = 0; i < frames.size(); i++) {
-        const v = frames.get(i);
-        try { last = ex.compute(ex.vectorToArray(v)); } finally { try { v.delete(); } catch (_) {} }
-        mel.push(last.melSpectrum);
-        if (i % 40 === 39) await essBreathe(4);
-      }
-    } finally { frames.delete(); }
-    return { melSpectrum: mel, frameSize: mel.length, melBandsSize: 96, patchSize: 187 };
-  }
-  const colAvg = (rows) => rows[0].map((_, j) => rows.reduce((sum, r) => sum + r[j], 0) / rows.length);
-  // 返回 { styles: [[风格, 分数]...], mood: {happy, sad, relaxed, aggressive} }
-  // Essentia 引擎同一时间只跑一首；出错（比如内存坏了）就重建引擎再试一次
-  let essQueue = Promise.resolve();
-  function essentiaAnalyzeBytes(bytes) {
-    const run = essQueue.then(async () => {
-      try { return await essentiaAnalyzeOnce(bytes); }
-      catch (e) {
-        if (/RuntimeError|wasm|memory|abort|unreachable/i.test(String(e?.message || e))) {
-          WARN("Essentia 引擎出错，重建后重试", e);
-          essPromise = null;
-          return await essentiaAnalyzeOnce(bytes);
-        }
-        throw e;
-      }
-    });
-    essQueue = run.catch(() => {});
-    return run;
-  }
-  // 让 Spotify 界面先喘口气：你在切页面/点东西时，Essentia 自动暂停几秒
-  let essPauseUntil = 0;
-  const essPauseFor = (ms) => { essPauseUntil = Math.max(essPauseUntil, Date.now() + ms); };
-  try {
-    Platform.History.listen(() => essPauseFor(6000));
-    document.addEventListener("pointerdown", () => essPauseFor(3000), true);
-    document.addEventListener("wheel", () => essPauseFor(1500), { capture: true, passive: true });
-  } catch (_) {}
-  async function essBreathe(ms = 16) {
-    await sleep(ms);
-    while (Date.now() < essPauseUntil) await sleep(250);
-  }
-  async function essentiaAnalyzeOnce(bytes) {
-    const e = await essentiaInit();
-    await essBreathe(0);
-    const audio = await decodeTo16k(bytes);
-    if (audio.length < 16000 * 5) return null;
-    const f = await essFeatures(e, audio);
-    const tf = window.tf;
-    try { tf?.engine?.().startScope(); } catch (_) {}
-    try {
-    await essBreathe(30);
-    const disc = colAvg(await e.discogs.predict({ ...f, patchSize: 128 }, true));
-    let styles = disc.map((v, i) => [ESS_LABELS[i], v]).sort((a, b) => b[1] - a[1]);
-    const strong = styles.filter(([, v]) => v >= 0.1).slice(0, 5);
-    styles = (strong.length ? strong : styles.slice(0, 2)).map(([l, v]) => [l, Math.round(v * 100) / 100]);
-    const mood = {};
-    for (const [name, col, key] of ESS_MOODS) {
-      await essBreathe(30);
-      const pr = colAvg(await e.moods[name].predict({ ...f, patchSize: 187 }, true));
-      mood[key] = Math.round(pr[col] * 100) / 100;
-    }
-    return { styles, mood };
-    } finally { try { tf?.engine?.().endScope(); } catch (_) {} }
-  }
-  const essSlowBackend = () => { try { return window.tf?.getBackend?.() === "cpu"; } catch (_) { return false; } };
-  // 变成风格来源用的标签：只取风格名（Electronic---Tech House -> tech house），情绪超过 0.6 的加英文情绪词
-  function essTags(ess) {
-    if (!ess) return [];
-    const t = ess.styles.map(([l]) => l.split("---").pop().toLowerCase());
-    for (const [k, v] of Object.entries(ess.mood || {})) if (v >= 0.6) t.push(k);
-    return t;
-  }
-  function essText(ess) {
-    if (!ess) return "";
-    const st = ess.styles.map(([l, v]) => `${l.split("---").pop()} ${Math.round(v * 100)}%`).join("、");
-    const m = { happy: "开心", sad: "伤感", relaxed: "放松", aggressive: "激烈" };
-    const md = Object.entries(ess.mood || {}).map(([k, v]) => `${m[k]} ${Math.round(v * 100)}%`).join("、");
-    return `Essentia 音频分类（专业模型，客观参考）：风格 ${st}；情绪 ${md}`;
-  }
-
-  /* ------------------------------------------------------------------ *
    * AI 听歌打标签：试听片段 → YouTube → 知识推测，生成情绪 / 场景 / 描述
    * ------------------------------------------------------------------ */
   const AUDIO_MODEL_DEFAULT = "gemini-3.8-flash";
@@ -1865,7 +1694,6 @@
     const buf = new Uint8Array(await res.arrayBuffer());
     return buf.length < 5000 ? null : buf;
   }
-  const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   async function fetchAudioBase64(url) {
     const buf = await fetchAudioBytes(url);
     if (!buf) return null;
@@ -1999,17 +1827,10 @@
       onStep("找 30 秒试听片段…");
       const purl = info.previewUrl || (await previewFromEmbed(id));
       const b64 = purl ? await fetchAudioBase64(purl) : null;
-      // 先用 Essentia 在本机听一遍，把客观的风格/情绪分类交给 AI 做参考
-      let ess = rec?.ess || null;
-      if (b64 && !ess && settings.srcEssentia) {
-        try { onStep("Essentia 本地分析风格…"); ess = await essentiaAnalyzeBytes(b64ToBytes(b64)); await saveEss(id, ess); }
-        catch (e) { WARN("Essentia 分析失败", e); }
-      }
-      const ctxE = ess ? `${ctx}\n${essText(ess)}` : ctx;
+      const ctxE = ctx;
       if (b64) {
         onStep(`${PROVIDER_NAME[tagProvider()]} 正在听试听片段…`);
         tags = await tagWithProvider(ctxE, b64, "preview");
-        if (ess) tags.ess = ess;
       }
       // YouTube 只有 Gemini 能直接读，所以这一步总是用 Gemini（需要填了 Gemini Key）
       if (!tags && settings.youtubeKey && geminiAudioKey()) {
@@ -2039,19 +1860,6 @@
     })();
     tagInflight.set(uri, p);
     try { return await p; } finally { tagInflight.delete(uri); }
-  }
-  // 把 Essentia 结果写进歌曲缓存，并更新已分析的歌单
-  async function saveEss(id, ess) {
-    if (!ess) return;
-    const c = (await dbGetMany("tracks", [id])).get(id) || { genresBy: {} };
-    c.ess = ess;
-    c.genresBy = { ...(c.genresBy || {}), essentia: essTags(ess) };
-    await dbSetMany("tracks", [[id, c]]);
-    for (const a of analyses.values()) {
-      let hit = false;
-      for (const r of a.records) if (r.id === id) { r.ess = ess; r.genresBy.essentia = essTags(ess); finalizeRecord(r); hit = true; }
-      if (hit) a.facets = facetsOf(a.records);
-    }
   }
   function findRecord(uri) {
     for (const a of analyses.values()) {
@@ -2225,7 +2033,6 @@
         f?.tempo ? `Spotify 音频数据：BPM ${f.tempo}，调性 ${f.key >= 0 ? PITCH[f.key] + (f.mode === 1 ? " 大调" : " 小调") : "未知"}${camelotOf(f) ? `（Camelot ${camelotOf(f)}）` : ""}，能量 ${f.energy}，舞动性 ${f.dance}，情绪值 ${f.valence}，原声度 ${f.acoustic}，纯音乐度 ${f.instr}` : "",
         rec?.genres?.length ? `风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
         tags?.vibe ? `听感标签：${tags.vibe}；${[...(tags.moods || []), ...(tags.scenes || [])].join("、")}` : "",
-        essText(rec?.ess || tags?.ess),
       ].filter(Boolean).join("\n");
       onStep("找 30 秒试听片段…");
       const purl = info.previewUrl || (await previewFromEmbed(id));
@@ -2927,7 +2734,6 @@
       ${tags.scenes?.length ? `<div class="aif-lbl">场景</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.scenes, "inc")}</div>` : ""}
       ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
       ${tags.instruments?.length ? `<div class="aif-lbl">音色 / 乐器</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.instruments)}</div>` : ""}
-      ${tags.ess ? `<p class="aif-note">Essentia：${esc(tags.ess.styles.map(([l, v]) => `${l.split("---").pop()} ${Math.round(v * 100)}%`).join("、"))}</p>` : ""}
       <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || "", tags.by || ""].filter(Boolean).join(" · "))}
         ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}</p>`;
   }
@@ -3274,7 +3080,6 @@
     [DOUBAO_T22]: { in: 3, audio: 45, out: 15 },
   };
   const CMP_CONFIGS = () => [
-    { id: "ess", label: "Essentia（本机 · 免费）", prov: "essentia", onlyTag: true, def: true },
     { id: "lite-off", label: "豆包 2.1 Lite · 不思考", prov: "doubao", model: DOUBAO_LITE, noThinking: true, def: true },
     { id: "lite-on", label: "豆包 2.1 Lite · 思考", prov: "doubao", model: DOUBAO_LITE, effort: "" },
     { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
@@ -3300,9 +3105,7 @@
     ].filter(Boolean).join("\n");
     const purl = info.previewUrl || (await previewFromEmbed(id));
     const b64 = purl ? await fetchAudioBase64(purl) : null;
-    let ess = rec?.ess || null;
-    if (b64 && !ess && settings.srcEssentia) { try { ess = await essentiaAnalyzeBytes(b64ToBytes(b64)); await saveEss(id, ess); } catch (_) {} }
-    return { ctx: ess ? `${ctx}\n${essText(ess)}` : ctx, b64, ess };
+    return { ctx, b64 };
   }
   const cmpState = { uri: null, task: "tag", running: false, results: [], picked: null };
   const cmpModal = document.createElement("div");
@@ -3329,7 +3132,7 @@
           <div class="aif-row"><span class="aif-note">测试内容</span>
             <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音乐制作分析</option></select></div>
           <div class="aif-chips" style="max-height:none">${confs.map((c) => {
-            const ok = c.prov === "gemini" ? hasGemini : c.prov === "essentia" ? true : c.prov === "openai" ? !!openaiKeyEff() : hasDoubao;
+            const ok = c.prov === "gemini" ? hasGemini : c.prov === "openai" ? !!openaiKeyEff() : hasDoubao;
             return `<label class="aif-chip ${cmpState.picked.has(c.id) && ok ? "inc" : ""}" style="${ok ? "" : "opacity:.4"}"><input type="checkbox" data-c="${c.id}" ${cmpState.picked.has(c.id) && ok ? "checked" : ""} ${ok ? "" : "disabled"} style="display:none">${esc(c.label)}</label>`;
           }).join("")}</div>
           <p class="aif-note">每个模型都会实际调用一次并计费（深度思考的 2.2 Turbo 最贵，一次约几分钱到一毛多）。豆包模型要先在火山方舟开通。</p>
@@ -3341,9 +3144,8 @@
             <div class="aif-note">${r.status === "busy" ? "⏳ 分析中…" : r.error ? "" : `${(r.ms / 1000).toFixed(1)} 秒 · ${esc(usageText(r.usage, r.conf.model))}`}</div>
             ${r.error ? `<p class="aif-warn">${esc(r.error)}</p>` : ""}
             ${r.tags ? tagCard(r.tags) : ""}
-            ${r.ess ? essCard(r.ess) : ""}
             ${r.text ? `<div class="aif-md">${mdToHtml(r.text)}</div>` : ""}
-            ${r.status === "done" && !r.error && r.conf.prov !== "essentia" ? `<div class="aif-row" style="margin-top:6px">
+            ${r.status === "done" && !r.error ? `<div class="aif-row" style="margin-top:6px">
               ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : (r.conf.prov === "doubao" ? `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>` : "")}
             </div>` : ""}
           </div>`).join("")}</div>
@@ -3385,18 +3187,10 @@
       notify("已把这组标签存为这首歌的标签");
     }));
   }
-  function essCard(ess) {
-    const m = { happy: "开心", sad: "伤感", relaxed: "放松", aggressive: "激烈" };
-    return `<div class="aif-lbl">风格（400 种 Discogs 细分风格里最像的）</div>
-      <div class="aif-chips" style="margin-bottom:8px">${ess.styles.map(([l, v]) => `<span class="aif-chip inc">${esc(l.split("---").pop())}<small>${Math.round(v * 100)}%</small></span>`).join("")}</div>
-      <div class="aif-lbl">情绪（每项独立打分）</div>
-      <div class="aif-chips" style="margin-bottom:8px">${Object.entries(ess.mood || {}).map(([k, v]) => `<span class="aif-chip ${v >= 0.6 ? "inc" : ""}">${m[k]}<small>${Math.round(v * 100)}%</small></span>`).join("")}</div>
-      <p class="aif-note">Essentia 只做风格和情绪分类，不写场景和描述。开启后它的结果也会作为参考交给其他 AI 模型。</p>`;
-  }
   async function runCompare() {
     if (cmpState.running) return;
     const confs = CMP_CONFIGS().filter((c) => cmpState.picked.has(c.id) && !(cmpState.task === "prod" && c.onlyTag))
-      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : c.prov === "essentia" ? true : c.prov === "openai" ? openaiKeyEff() : settings.doubaoKey.trim()));
+      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : c.prov === "openai" ? openaiKeyEff() : settings.doubaoKey.trim()));
     if (!confs.length) { notify("先选至少一个模型", true); return; }
     cmpState.running = true;
     cmpState.results = confs.map((conf) => ({ conf, status: "busy" }));
@@ -3409,11 +3203,7 @@
     for (const r of cmpState.results) {
       const t0 = Date.now();
       try {
-        if (r.conf.prov === "essentia") {
-          if (!prep.b64) throw new Error("这首歌没有试听片段，Essentia 没法分析");
-          r.ess = prep.ess || (await essentiaAnalyzeBytes(b64ToBytes(prep.b64)));
-          if (!prep.ess) await saveEss(idOf(cmpState.uri), r.ess);
-        } else if (r.conf.prov === "openai") {
+        if (r.conf.prov === "openai") {
           const sys = cmpState.task === "tag" ? TAG_SYSTEM : PROD_SYSTEM;
           const text = await openaiAudio(sys, prep.ctx, prep.b64, { model: r.conf.model, effort: r.conf.effort || "" });
           if (cmpState.task === "tag") r.tags = Object.assign(cleanTags(parseJsonLoose(text), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
@@ -3526,7 +3316,6 @@
         ${src("srcLastfmArtist", "Last.fm（艺人标签）", "社区标签，风格和氛围都有。先查社区缓存（不需要 Key），填了 Key 会把缓存里没有的补上。")}
         ${src("srcLastfmTrack", "Last.fm（单曲标签）", "按每首歌打标签，更准但请求多，需要 API Key。")}
         ${src("srcDeezer", "Deezer（专辑风格 + BPM 补充）", "大类风格较粗；经 Spicetify 官方 CORS 代理访问。")}
-        ${src("srcEssentia", "Essentia（本机听试听片段）", "专业音乐分类模型，在你电脑上本地分析 30 秒试听，给出 400 种 Discogs 细分风格和情绪。免费；第一次要下载约 60 MB 模型，每首几秒，在后台慢慢跑。")}
         ${src("srcDiscogs", "Discogs（细分风格）", "电子乐细分最准（Tech House、Melodic Techno…），需要 Token。按专辑查、限速 1 次/秒，在后台补充。")}
         ${src("srcMusicBrainz", "MusicBrainz（社区风格）", "开放数据库，不需要 Key。批量查询（一次 25 首），2500 首约 2 分钟，在后台补充。")}
         <input class="aif-in w" data-k="lastfmKey" placeholder="Last.fm API Key（last.fm/api/account/create 免费申请）" value="${esc(settings.lastfmKey)}" style="margin-bottom:6px">
@@ -3652,6 +3441,6 @@
   } catch (e) { WARN("播放栏按钮添加失败", e); }
 
   // 方便调试：在 DevTools 里用 window.AIFilter 查看
-  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, essentiaAnalyzeBytes };
+  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack };
   LOG(`v${VERSION} 已加载`);
 })();
