@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.0
+// VERSION: 0.8.1
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.0";
+  const VERSION = "0.8.1";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1809,11 +1809,11 @@
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。只输出 JSON。",
   ].join("\n");
 
-  async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM, modelOverride = "") {
+  async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM, modelOverride = "", noFallback = false) {
     const key = geminiAudioKey();
     if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
     const first = (modelOverride || settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
-    const models = [...new Set([first, ...GEMINI_FALLBACKS])];
+    const models = noFallback ? [first] : [...new Set([first, ...GEMINI_FALLBACKS])];
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts }],
@@ -1852,7 +1852,9 @@
       403: "Gemini Key 没有权限（403），请检查 Key 是否正确、是否开通了 Gemini API",
       400: "Gemini 请求被拒绝（400）" + (/API key not valid/i.test(e.body || "") ? "：Key 无效" : ""),
     }[e.status];
-    const err = new Error(msg || e.message);
+    let detail = "";
+    try { detail = JSON.parse(e.body || "")?.error?.message || ""; } catch (_) {}
+    const err = new Error((msg || e.message) + (detail ? `｜Google 返回：${detail.slice(0, 220)}` : ""));
     err.status = e.status;
     return err;
   }
@@ -3206,8 +3208,7 @@
           r.usage = lastOpenaiUsage;
         } else if (r.conf.prov === "gemini") {
           const parts = prep.b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: prep.b64 } }, { text: prep.ctx }] : [{ text: prep.ctx }];
-          r.tags = Object.assign(cleanTags(await geminiGenerate(parts, {}, TAG_SYSTEM, r.conf.model), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
-          if (lastGeminiUsage?.model && lastGeminiUsage.model !== r.conf.model) r.tags.by += `（${r.conf.model} 不可用，实际用了 ${lastGeminiUsage.model}）`;
+          r.tags = Object.assign(cleanTags(await geminiGenerate(parts, {}, TAG_SYSTEM, r.conf.model, true), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
           r.usage = lastGeminiUsage;
         } else {
           const sys = cmpState.task === "tag" ? TAG_SYSTEM : PROD_SYSTEM;
