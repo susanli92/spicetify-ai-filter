@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.4.1
+// VERSION: 0.4.2
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.4.1";
+  const VERSION = "0.4.2";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1385,17 +1385,47 @@
   async function geminiGenerate(parts, extraConfig = {}) {
     const key = geminiAudioKey();
     if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
-    const model = (settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
-    const j = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: TAG_SYSTEM }] },
-        contents: [{ role: "user", parts }],
-        generationConfig: { responseMimeType: "application/json", ...extraConfig },
-      }),
-    }, 180000);
-    return parseJsonLoose((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join(""));
+    const first = (settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
+    const models = [...new Set([first, ...GEMINI_FALLBACKS])];
+    const body = JSON.stringify({
+      systemInstruction: { parts: [{ text: TAG_SYSTEM }] },
+      contents: [{ role: "user", parts }],
+      generationConfig: { responseMimeType: "application/json", ...extraConfig },
+    });
+    let lastErr = null;
+    for (const model of models) {
+      // 503（太忙）/ 429（太频繁）/ 500 先重试几次，再换备用模型；404（模型不存在）直接换
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const j = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
+            method: "POST", headers: { "content-type": "application/json" }, body,
+          }, 180000);
+          if (model !== first) WARN(`Gemini ${first} 不可用，这次用了备用模型 ${model}`);
+          return parseJsonLoose((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join(""));
+        } catch (e) {
+          lastErr = e;
+          if (e.status === 404 || e.status === 400 && /model/i.test(e.body || "")) break;
+          if (![429, 500, 503].includes(e.status)) throw friendlyGeminiError(e);
+          await sleep([2000, 6000, 12000][attempt]);
+        }
+      }
+    }
+    throw friendlyGeminiError(lastErr);
+  }
+  const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+  function friendlyGeminiError(e) {
+    if (!e) return new Error("Gemini 调用失败");
+    const msg = {
+      503: "Gemini 服务器太忙（503），重试和备用模型也都没成功，过几分钟再试",
+      429: "Gemini 调用太频繁或免费额度用完了（429），过一会儿再试",
+      500: "Gemini 服务器出错（500），过一会儿再试",
+      404: "找不到这个 Gemini 模型（404），请检查「设置」里的模型名",
+      403: "Gemini Key 没有权限（403），请检查 Key 是否正确、是否开通了 Gemini API",
+      400: "Gemini 请求被拒绝（400）" + (/API key not valid/i.test(e.body || "") ? "：Key 无效" : ""),
+    }[e.status];
+    const err = new Error(msg || e.message);
+    err.status = e.status;
+    return err;
   }
 
   function cleanTags(o, src) {
@@ -1544,6 +1574,17 @@
     return j.choices?.[0]?.message?.content || "";
   }
 
+  function friendlyDoubaoError(e) {
+    const body = String(e.body || "");
+    const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
+    if (/ModelNotOpen/i.test(body)) return `你的火山方舟账号还没开通模型「${model}」。去火山方舟控制台 →「开通管理」里开通它（或开通别的支持音频理解的豆包模型，再把模型 ID 填到「设置 → 豆包」）。`;
+    if (/InvalidEndpointOrModel|ModelNotFound|NotFound/i.test(body)) return `找不到模型「${model}」，请检查「设置 → 豆包」里的模型 ID 或接入点 ID。`;
+    if (e.status === 401 || /AuthenticationError|InvalidApiKey/i.test(body)) return "豆包 API Key 无效，请检查「设置 → 豆包」。";
+    if (/AccountOverdue|Arrearage|InsufficientBalance|quota/i.test(body)) return "火山方舟账号余额不足或额度用完了。";
+    if (e.status === 429) return "豆包调用太频繁，过一会儿再试。";
+    if (e.cors) return e.message;
+    return "豆包分析失败：" + e.message + (body ? `（${body.slice(0, 200)}）` : "");
+  }
   const prodInflight = new Map();
   async function produceAnalysis(uri, { force = false, onStep = () => {} } = {}) {
     const id = idOf(uri);
@@ -2233,7 +2274,7 @@
           ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
-      <div class="aif-sec"><span class="aif-lbl">🎛 豆包 · 音乐制作分析</span>
+      <div class="aif-sec"><span class="aif-lbl">豆包 · 音乐制作分析</span>
         ${settings.doubaoKey ? "" : `<p class="aif-note">在「设置 → 豆包」里填火山方舟 API Key 后可用。</p>`}
         ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!settings.doubaoKey || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的制作"}</button>` : ""}
         ${prodState.uri === item?.uri && prodState.busy ? `<p class="aif-note">⏳ ${esc(prodState.step || "分析中…")}</p>` : ""}
@@ -2263,7 +2304,7 @@
         prodState.result = await produceAnalysis(u, { force: !!prodState.result, onStep: (m) => { if (prodState.uri === u) { prodState.step = m; rerenderTagTab(); } } });
       } catch (e) {
         WARN("豆包分析失败", e);
-        if (prodState.uri === u) prodState.error = "豆包分析失败：" + e.message + (e.body ? `（${String(e.body).slice(0, 200)}）` : "");
+        if (prodState.uri === u) prodState.error = friendlyDoubaoError(e);
       } finally {
         if (prodState.uri === u) prodState.busy = false;
         rerenderTagTab();
@@ -2290,8 +2331,8 @@
       try { await tagTrack(r.uri); fails = 0; }
       catch (e) {
         WARN("打标签失败", r.name, e);
-        if (e.status === 429) { job.msg = "触发频率限制，等 60 秒…"; rerenderTagTab(); await sleep(60000); }
-        if (e.status === 400 || e.status === 401 || e.status === 403 || ++fails >= 5) { notify("批量打标签停止：" + e.message, true); break; }
+        if (e.status === 429 || e.status === 503) { job.msg = e.status === 429 ? "触发频率限制，等 60 秒…" : "Gemini 太忙，等 60 秒…"; rerenderTagTab(); await sleep(60000); }
+        if (e.status === 400 || e.status === 401 || e.status === 403 || e.status === 404 || ++fails >= 5) { notify("批量打标签停止：" + e.message, true); break; }
       }
       job.done++;
       await sleep(1500);
@@ -2355,7 +2396,7 @@
             if (Spicetify.Player?.data?.item?.uri === u) { prodState.uri = u; prodState.result = r; }
             rerenderTagTab();
             notify("豆包分析完成");
-          } catch (e) { notify("豆包分析失败：" + e.message, true); }
+          } catch (e) { notify(friendlyDoubaoError(e), true); }
         },
         (uris) => uris.length === 1 && isTrackUri(uris[0]) && !!settings.doubaoKey,
       ).register();
