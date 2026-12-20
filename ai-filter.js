@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.7.1
+// VERSION: 0.7.2
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.7.1";
+  const VERSION = "0.7.2";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -3020,6 +3020,7 @@
     [DOUBAO_T22]: { in: 3, audio: 45, out: 15 },
   };
   const CMP_CONFIGS = () => [
+    { id: "ess", label: "Essentia（本机 · 免费）", prov: "essentia", onlyTag: true, def: true },
     { id: "lite-off", label: "豆包 2.1 Lite · 不思考", prov: "doubao", model: DOUBAO_LITE, noThinking: true, def: true },
     { id: "lite-on", label: "豆包 2.1 Lite · 思考", prov: "doubao", model: DOUBAO_LITE, effort: "" },
     { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
@@ -3072,7 +3073,7 @@
           <div class="aif-row"><span class="aif-note">测试内容</span>
             <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音乐制作分析</option></select></div>
           <div class="aif-chips" style="max-height:none">${confs.map((c) => {
-            const ok = c.prov === "gemini" ? hasGemini : hasDoubao;
+            const ok = c.prov === "gemini" ? hasGemini : c.prov === "essentia" ? true : hasDoubao;
             return `<label class="aif-chip ${cmpState.picked.has(c.id) && ok ? "inc" : ""}" style="${ok ? "" : "opacity:.4"}"><input type="checkbox" data-c="${c.id}" ${cmpState.picked.has(c.id) && ok ? "checked" : ""} ${ok ? "" : "disabled"} style="display:none">${esc(c.label)}</label>`;
           }).join("")}</div>
           <p class="aif-note">每个模型都会实际调用一次并计费（深度思考的 2.2 Turbo 最贵，一次约几分钱到一毛多）。豆包模型要先在火山方舟开通。</p>
@@ -3084,8 +3085,9 @@
             <div class="aif-note">${r.status === "busy" ? "⏳ 分析中…" : r.error ? "" : `${(r.ms / 1000).toFixed(1)} 秒 · ${esc(usageText(r.usage, r.conf.model))}`}</div>
             ${r.error ? `<p class="aif-warn">${esc(r.error)}</p>` : ""}
             ${r.tags ? tagCard(r.tags) : ""}
+            ${r.ess ? essCard(r.ess) : ""}
             ${r.text ? `<div class="aif-md">${mdToHtml(r.text)}</div>` : ""}
-            ${r.status === "done" && !r.error ? `<div class="aif-row" style="margin-top:6px">
+            ${r.status === "done" && !r.error && r.conf.prov !== "essentia" ? `<div class="aif-row" style="margin-top:6px">
               ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>`}
             </div>` : ""}
           </div>`).join("")}</div>
@@ -3126,10 +3128,18 @@
       notify("已把这组标签存为这首歌的标签");
     }));
   }
+  function essCard(ess) {
+    const m = { happy: "开心", sad: "伤感", relaxed: "放松", aggressive: "激烈" };
+    return `<div class="aif-lbl">风格（400 种 Discogs 细分风格里最像的）</div>
+      <div class="aif-chips" style="margin-bottom:8px">${ess.styles.map(([l, v]) => `<span class="aif-chip inc">${esc(l.split("---").pop())}<small>${Math.round(v * 100)}%</small></span>`).join("")}</div>
+      <div class="aif-lbl">情绪（每项独立打分）</div>
+      <div class="aif-chips" style="margin-bottom:8px">${Object.entries(ess.mood || {}).map(([k, v]) => `<span class="aif-chip ${v >= 0.6 ? "inc" : ""}">${m[k]}<small>${Math.round(v * 100)}%</small></span>`).join("")}</div>
+      <p class="aif-note">Essentia 只做风格和情绪分类，不写场景和描述。开启后它的结果也会作为参考交给其他 AI 模型。</p>`;
+  }
   async function runCompare() {
     if (cmpState.running) return;
     const confs = CMP_CONFIGS().filter((c) => cmpState.picked.has(c.id) && !(cmpState.task === "prod" && c.onlyTag))
-      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : settings.doubaoKey.trim()));
+      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : c.prov === "essentia" ? true : settings.doubaoKey.trim()));
     if (!confs.length) { notify("先选至少一个模型", true); return; }
     cmpState.running = true;
     cmpState.results = confs.map((conf) => ({ conf, status: "busy" }));
@@ -3142,7 +3152,11 @@
     for (const r of cmpState.results) {
       const t0 = Date.now();
       try {
-        if (r.conf.prov === "gemini") {
+        if (r.conf.prov === "essentia") {
+          if (!prep.b64) throw new Error("这首歌没有试听片段，Essentia 没法分析");
+          r.ess = prep.ess || (await essentiaAnalyzeBytes(b64ToBytes(prep.b64)));
+          if (!prep.ess) await saveEss(idOf(cmpState.uri), r.ess);
+        } else if (r.conf.prov === "gemini") {
           const parts = prep.b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: prep.b64 } }, { text: prep.ctx }] : [{ text: prep.ctx }];
           r.tags = Object.assign(cleanTags(await geminiGenerate(parts, {}, TAG_SYSTEM, r.conf.model), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
           if (lastGeminiUsage?.model && lastGeminiUsage.model !== r.conf.model) r.tags.by += `（${r.conf.model} 不可用，实际用了 ${lastGeminiUsage.model}）`;
