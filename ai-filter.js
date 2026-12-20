@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.4
+// VERSION: 0.5.5
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.4";
+  const VERSION = "0.5.5";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -79,14 +79,56 @@
     anthropic: "claude-sonnet-5-5",
     openai: "deepseek-chat",
   };
+  // 设置同时存两处：localStorage + 独立的 IndexedDB。Spotify 更新/清缓存有时会清掉 localStorage，IndexedDB 更稳
+  const SETTINGS_DB = "ai-filter-settings";
+  function settingsDb() {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(SETTINGS_DB, 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("kv")) req.result.createObjectStore("kv"); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+  }
+  async function idbSettingsGet() {
+    const db = await settingsDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const r = db.transaction("kv", "readonly").objectStore("kv").get("settings");
+        r.onsuccess = () => resolve(r.result || null);
+        r.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+  }
+  async function idbSettingsPut(val) {
+    const db = await settingsDb();
+    if (!db) return;
+    try { db.transaction("kv", "readwrite").objectStore("kv").put(val, "settings"); } catch (_) {}
+  }
   let settings = { ...DEFAULT_SETTINGS };
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-  } catch (_) {}
+  let lsSettings = null, idbSettings = null;
+  try { const raw = localStorage.getItem(SETTINGS_KEY); if (raw) lsSettings = JSON.parse(raw); } catch (_) {}
+  try { idbSettings = await idbSettingsGet(); } catch (_) {}
+  {
+    // 用较新的一份；如果其中一份的 Key 是空的、另一份有，就把 Key 补回来
+    const pick = [lsSettings, idbSettings].filter(Boolean).sort((x, y) => (y._savedAt || 0) - (x._savedAt || 0));
+    if (pick.length) {
+      settings = { ...DEFAULT_SETTINGS, ...pick[0] };
+      for (const other of pick.slice(1)) {
+        for (const k of ["lastfmKey", "discogsToken", "aiKey", "geminiKey", "youtubeKey", "doubaoKey"]) {
+          if (!settings[k] && other[k]) settings[k] = other[k];
+        }
+      }
+    }
+  }
   const saveSettings = () => {
+    settings._savedAt = Date.now();
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {}
+    idbSettingsPut(JSON.parse(JSON.stringify(settings)));
   };
+  saveSettings();
 
   /* ------------------------------------------------------------------ *
    * 工具
@@ -2763,7 +2805,31 @@
         <label class="aif-chk"><input type="checkbox" data-s="recExcludeLiked" ${settings.recExcludeLiked ? "checked" : ""}>排除我已收藏的歌</label>
       </div>
       <p class="aif-note">AI Filter v${VERSION}。改了数据来源后，回到「筛选」页点 ↻ 重新分析。</p>`;
-    foot.innerHTML = `<button class="aif-ghost" data-a="clr">清空分析缓存</button>`;
+    foot.innerHTML = `<button class="aif-ghost" data-a="exp">导出设置</button><button class="aif-ghost" data-a="imp">导入设置</button><span style="flex:1"></span><button class="aif-ghost" data-a="clr">清空分析缓存</button>`;
+    foot.querySelector('[data-a="exp"]').onclick = () => {
+      const blob = new Blob([JSON.stringify(settings, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `ai-filter-settings-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      notify("已导出。文件里有你的 Key，别发给别人");
+    };
+    foot.querySelector('[data-a="imp"]').onclick = () => {
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.accept = ".json,application/json";
+      inp.onchange = async () => {
+        try {
+          const obj = JSON.parse(await inp.files[0].text());
+          if (!obj || typeof obj !== "object") throw new Error("格式不对");
+          settings = { ...DEFAULT_SETTINGS, ...settings, ...obj };
+          saveSettings();
+          window.AIFilter.settings = settings;
+          notify("设置已导入");
+          renderPanel();
+        } catch (e) { notify("导入失败：" + e.message, true); }
+      };
+      inp.click();
+    };
     body.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { settings[el.dataset.s] = el.checked; saveSettings(); }));
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
     body.querySelectorAll("[data-n]").forEach((el) => (el.oninput = () => { const v = parseInt(el.value, 10); if (v > 0) { settings[el.dataset.n] = v; saveSettings(); } }));
