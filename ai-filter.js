@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.6
+// VERSION: 0.8.7
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.6";
+  const VERSION = "0.8.7";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2877,7 +2877,7 @@
     const uri = item?.uri;
     if (!isTrackUri(uri)) { Object.assign(nowTag, { uri: null, tags: null, status: "", error: "" }); return; }
     if (nowTag.uri !== uri) {
-      Object.assign(nowTag, { uri, tags: null, status: "", error: "", skipped: false });
+      Object.assign(nowTag, { uri, tags: null, status: "", error: "", skipped: false, pendingUntil: 0 });
       nowTag.tags = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri)) || null;
     }
   }
@@ -2908,6 +2908,7 @@
   nowBar.addEventListener("click", (e) => {
     if (e.target.closest("[data-x]")) { settings.showNowBar = false; saveSettings(); renderNowBar(); notify("已隐藏标签条，可以在「正在听」页重新打开"); return; }
     if (e.target.closest("[data-fold]")) { settings.nowBarFull = !settings.nowBarFull; saveSettings(); renderNowBar(); return; }
+    if (e.target.closest("[data-go]")) { clearTimeout(autoTimer); nowTag.pendingUntil = 0; runNowTag(!!nowTag.tags).catch(() => {}); return; }
     panelTab = "tag";
     if (!panel.isConnected) openPanel(); else renderPanel();
   });
@@ -2938,7 +2939,15 @@
         const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
         html = `${t.vibe ? `<div class="aif-nb-vibe">${esc(t.vibe)}</div>` : ""}<span class="aif-nb-chips">${chips.map((c) => chip(c)).join("")}</span>`;
       }
-    } else { nowBar.remove(); return; }
+    } else if (mine && nowTag.error) {
+      html = `<span class="aif-nb-vibe aif-nb-dim" data-go>打标签失败：${esc(String(nowTag.error).slice(0, 60))} · 点这里重试</span>`;
+    } else if (!tagReady()) {
+      html = `<span class="aif-nb-vibe aif-nb-dim">这首还没有 AI 标签 · 先在「设置」里填打标签用的 API Key</span>`;
+    } else if (mine && nowTag.pendingUntil && settings.autoTagPlaying) {
+      html = `<span class="aif-nb-vibe aif-nb-dim" data-go>这首还没有 AI 标签 · 播放 ${settings.autoTagAfterSec} 秒后自动分析，或点这里马上分析</span>`;
+    } else {
+      html = `<span class="aif-nb-vibe aif-nb-dim" data-go>这首还没有 AI 标签${mine && nowTag.skipped ? "（没收藏，不自动分析）" : ""} · 点这里分析</span>`;
+    }
     nowBar.classList.toggle("full", !!(t && settings.nowBarFull));
     nowBar.innerHTML = `${html}<span class="aif-nb-btns">${t ? `<span class="aif-nb-x" data-fold title="${settings.nowBarFull ? "收起" : "展开"}">${settings.nowBarFull ? "−" : "+"}</span>` : ""}<span class="aif-nb-x" data-x title="隐藏">×</span></span>`;
     if (!nowBar.isConnected) document.body.appendChild(nowBar);
@@ -3136,17 +3145,19 @@
   let autoTimer = null;
   function onSongChange() {
     clearTimeout(autoTimer);
-    refreshNowTag().then(rerenderTagTab);
-    renderNowBar();
-    if (!settings.autoTagPlaying || !tagReady()) return;
     const uri = Spicetify.Player?.data?.item?.uri;
-    if (!isTrackUri(uri)) return;
+    const willAuto = settings.autoTagPlaying && tagReady() && isTrackUri(uri);
+    refreshNowTag().then(() => { if (willAuto && nowTag.uri === uri && !nowTag.tags) nowTag.pendingUntil = Date.now() + settings.autoTagAfterSec * 1000; rerenderTagTab(); });
+    renderNowBar();
+    if (!willAuto) return;
     autoTimer = setTimeout(async () => {
+      if (nowTag.uri === uri) nowTag.pendingUntil = 0;
       if (Spicetify.Player?.data?.item?.uri !== uri) return;
       const cached = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri));
       if (cached) return;
       if (settings.autoTagOnlySaved && !(await isSavedTrack(uri))) {
-        if (nowTag.uri === uri) { nowTag.skipped = true; rerenderTagTab(); }
+        if (nowTag.uri === uri) { nowTag.skipped = true; }
+        rerenderTagTab();
         return;
       }
       try {
