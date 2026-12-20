@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.7.0
+// VERSION: 0.7.1
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.7.0";
+  const VERSION = "0.7.1";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -82,7 +82,7 @@
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
   };
   const DEFAULT_MODELS = {
-    gemini: "gemini-3.6-flash",
+    gemini: "gemini-3.8-flash",
     anthropic: "claude-sonnet-5-5",
     openai: "deepseek-chat",
   };
@@ -1664,7 +1664,7 @@
   /* ------------------------------------------------------------------ *
    * AI 听歌打标签：试听片段 → YouTube → 知识推测，生成情绪 / 场景 / 描述
    * ------------------------------------------------------------------ */
-  const AUDIO_MODEL_DEFAULT = "gemini-3.6-flash";
+  const AUDIO_MODEL_DEFAULT = "gemini-3.8-flash";
   const geminiAudioKey = () => (settings.geminiKey || (settings.aiProvider === "gemini" ? settings.aiKey : "")).trim();
   const tagProvider = () => settings.tagProvider === "gemini" ? "gemini" : settings.tagProvider === "doubao" ? "doubao" : (settings.doubaoKey ? "doubao" : "gemini");
   const tagReady = () => (tagProvider() === "doubao" ? !!settings.doubaoKey.trim() : !!geminiAudioKey());
@@ -1771,10 +1771,10 @@
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。只输出 JSON。",
   ].join("\n");
 
-  async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM) {
+  async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM, modelOverride = "") {
     const key = geminiAudioKey();
     if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
-    const first = (settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
+    const first = (modelOverride || settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
     const models = [...new Set([first, ...GEMINI_FALLBACKS])];
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
@@ -1802,7 +1802,7 @@
     }
     throw friendlyGeminiError(lastErr);
   }
-  const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+  const GEMINI_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash"];
   let lastGeminiUsage = null;
   function friendlyGeminiError(e) {
     if (!e) return new Error("Gemini 调用失败");
@@ -3025,7 +3025,10 @@
     { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
     { id: "t22-low", label: "豆包 2.2 Turbo · 少量思考", prov: "doubao", model: DOUBAO_T22, effort: "low" },
     { id: "t22-high", label: "豆包 2.2 Turbo · 深度思考", prov: "doubao", model: DOUBAO_T22, effort: "high", def: true },
-    { id: "gemini", label: `Gemini（${settings.audioModel || AUDIO_MODEL_DEFAULT}）`, prov: "gemini", onlyTag: true },
+    { id: "gem-38", label: "Gemini 3.8 Flash", prov: "gemini", model: "gemini-3.8-flash", onlyTag: true },
+    { id: "gem-35l", label: "Gemini 3.5 Flash-Lite（最快）", prov: "gemini", model: "gemini-3.5-flash-lite", onlyTag: true },
+    { id: "gem-4", label: "Gemini 4 Argon（最强）", prov: "gemini", model: "gemini-4-argon", onlyTag: true },
+    { id: "gem-36", label: "Gemini 3.6 Flash", prov: "gemini", model: "gemini-3.6-flash", onlyTag: true },
   ];
   async function buildTrackContext(uri) {
     const id = idOf(uri);
@@ -3103,7 +3106,7 @@
     cmpModal.querySelector('[data-a="mrun"]').onclick = runCompare;
     cmpModal.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => {
       const c = CMP_CONFIGS().find((x) => x.id === b.dataset.use);
-      if (c.prov === "gemini") settings.tagProvider = "gemini";
+      if (c.prov === "gemini") { settings.tagProvider = "gemini"; settings.audioModel = c.model; }
       else Object.assign(settings, { tagProvider: "doubao", doubaoTagModel: c.model, doubaoTagNoThinking: !!c.noThinking, doubaoTagEffort: c.effort || "" });
       saveSettings(); notify(`打标签改用：${c.label}`);
     }));
@@ -3141,7 +3144,8 @@
       try {
         if (r.conf.prov === "gemini") {
           const parts = prep.b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: prep.b64 } }, { text: prep.ctx }] : [{ text: prep.ctx }];
-          r.tags = Object.assign(cleanTags(await geminiGenerate(parts), prep.b64 ? "preview" : "guess"), { by: "Gemini" });
+          r.tags = Object.assign(cleanTags(await geminiGenerate(parts, {}, TAG_SYSTEM, r.conf.model), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
+          if (lastGeminiUsage?.model && lastGeminiUsage.model !== r.conf.model) r.tags.by += `（${r.conf.model} 不可用，实际用了 ${lastGeminiUsage.model}）`;
           r.usage = lastGeminiUsage;
         } else {
           const sys = cmpState.task === "tag" ? TAG_SYSTEM : PROD_SYSTEM;
