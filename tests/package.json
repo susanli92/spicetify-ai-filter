@@ -1,0 +1,12 @@
+{
+  "name": "ai-filter-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs && node liked.mjs && node queue.mjs && node persist.mjs"
+  },
+  "dependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.3.0"
+  }
+}

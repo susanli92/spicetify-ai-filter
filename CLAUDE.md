@@ -1,0 +1,116 @@
+# AI Filter（AI 歌单筛选）· 开发笔记
+
+给接手开发的人（包括新对话里的 Claude）看的：现状、结构、结论、待办。每完成一件事都更新这里再推送。
+
+## 用户与约定
+
+- 用户用中文交流，回复一律中文；Windows + Spotify 桌面版 + Spicetify，时区 Asia/Seoul。
+- 仓库公开：https://github.com/susanli92/spicetify-ai-filter
+- 提交身份：`git -c user.name="susanli92" -c user.email="susanli92@users.noreply.github.com" commit`
+- 推送：`timeout 90 git -c push.negotiate=true push`
+- 每次改动都要同时改两处版本号：`ai-filter.js` 开头的 `// VERSION:` 和 `const VERSION`。
+- 用户更新方式（PowerShell）：`iwr -useb https://raw.githubusercontent.com/susanli92/spicetify-ai-filter/main/install.ps1 | iex`，然后完全退出 Spotify 再打开。
+- 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
+- **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
+
+## 当前版本：v0.9.6
+
+## 文件
+
+- `ai-filter.js`：整个插件（单文件，约 3600 行）
+- `install.ps1` / `install.sh` / `uninstall.ps1`：一键安装 / 卸载
+- `manifest.json`、`README.md`（中文用户说明）、`LICENSE`（MIT）
+- `tests/`：jsdom 模拟环境测试，见下文
+
+## 功能一览
+
+- **歌单页「AI 筛选」按钮 + 右侧面板**，分「筛选 / AI 筛选 / 正在听 / 推荐 / 设置」五页。
+- **筛选**：风格（可按来源勾选）、氛围/情绪（来源可选：AI 听歌 / Spotify 音频数据 / 平台标签）、场景（按关键词归类，会自动学习新关键词）、音色/乐器（按大类归并）、BPM/能量/舞动/情绪值/原声度/年份/热度双滑块、人声。结果直接显示在原歌单里，不新建歌单。支持「已点赞的歌曲」。
+- **AI 筛选**：用自然语言描述，转成筛选条件；需要时让 AI 逐首挑。
+- **AI 听歌打标签**：情绪、场景、风格、音色、描述。音频来源依次是：Spotify 30 秒试听 → YouTube（只有 Gemini 能用）→ 按歌名推测。
+  - 本地歌曲：先按歌名+艺人去 Spotify 曲库找同一首，借用那首的试听；找不到再走 YouTube 或推测。
+  - 打标签用的模型可选豆包 / OpenAI / Gemini；每个标签记录了是哪个模型打的（`tags.model`），所以可以「只重打不是当前模型打的」或「全部重打」。
+- **音乐制作分析**：可选豆包 / OpenAI（不思考、少量思考、深度思考）/ Gemini。
+- **模型对比测试**：同一段试听让多个模型并排判断。
+- **推荐**：用种子歌走 Spotify 电台和 Last.fm 相似歌，被越多种子命中排越前；可套用当前筛选条件。不用 AI。
+- **播放栏**：
+  - 上方白色标签条，显示完整标签，可收起；点 × 只隐藏当前这首。
+  - 歌名旁边显示 `发行日期 · BPM · 能量`，歌手下面一行显示风格。
+  - 右下角有「清空播放队列」按钮。
+- **歌单列表「发行日期」列**：点表头排序，依次是 新→旧、旧→新、原顺序。点 Spotify 自己的表头会取消日期排序。
+- **设置页的「卡顿诊断」**：记录慢操作、卡死前在做什么、Spotify 实际调用了哪些读歌单接口，可「复制诊断信息」。
+
+## 关键技术点
+
+- **视图接管**：把 `PlaylistAPI.getContents`、`PlaylistAPI.getPlaylist`、`PlayerAPI.play`、`LibraryAPI.getTracks` 替换成自己的函数，用来显示筛选/排序结果，播放时也按这个顺序。
+  - 原函数在加载时**只记一次**（`ORIG_*`），之后一直直接调用原函数，不在别的插件外面一层层再包。v0.9.1 之前曾和 Sort-Play 互相套娃，导致越来越卡。
+  - 有筛选或排序时，有一个看门狗检查接管是否被别的插件覆盖，被覆盖就重新接上，但一分钟最多 5 次。
+  - 「已点赞的歌曲」统一写成 `spotify:user:@me:collection`（见 `canon()`）。v0.9.5 才接管 `LibraryAPI.getTracks`。**点赞页筛选还没得到用户确认能正常显示**，不行就让用户发诊断信息，看 Spotify 实际用了哪个接口。
+- **刷新原生列表**：通过 React fiber 找到 `itemsCache.invalidateCache()` 调用；找不到就发 `update` 事件。
+- **Spotify 内部数据接口**：
+  - `spclient metadata/4/track/{hex}`：日期、ISRC、热度、试听 `file_id`
+  - `audio-attributes/v1/audio-features`：BPM、能量等
+  - MetadataService 的 `extensionKind 6`：单曲风格
+  - `inspiredby-mix`：歌曲电台
+- **其他数据来源**：
+  - Sort-Play 社区缓存（艺人风格 / EveryNoise / Last.fm）
+  - Deezer（按 ISRC）
+  - MusicBrainz（按 ISRC 批量查，1 次/秒）
+  - Discogs（按专辑）
+  - ReccoBeats（补 BPM 等）
+- **本地存储**：
+  - IndexedDB `ai-filter-cache`，有 `tracks`、`artists`、`albums`、`tags` 四个表。标签的键：Spotify 歌用歌曲 ID，本地歌用完整的 `spotify:local:` 地址（`tagKeyOf()`）；制作分析的键是 `prod:{id}`。
+  - 设置同时存在 localStorage `aif:settings:v1` 和 IndexedDB `ai-filter-settings`，防止丢失。
+
+## AI 接口
+
+- **豆包（火山方舟）**：`https://ark.cn-beijing.volces.com/api/v3`
+  - 用 Responses API 发音频，数据形式是 `input_audio` + `audio_url` data URL；失败再退回 Chat API。
+  - 打标签时关掉思考：`thinking:{type:"disabled"}`。
+  - 模型：`doubao-seed-2-1-lite-260915`（便宜）、`doubao-seed-2-2-turbo-261215`（制作分析默认用它）。
+  - 报 429 SetLimitExceeded 是「安心体验」导致的，要在控制台关掉。
+- **OpenAI**：Responses API，模型 `gpt-6.3-astra`，音频用 `input_audio` 的 `audio_url` 传；思考强度用 `reasoning:{effort}` 设置。
+- **Gemini**：`generateContent`，默认模型 `gemini-3.8-flash`，备用 `3.6-flash` / `3.5-flash`（对比测试里不自动换备用）；YouTube 用 `file_data` 传。
+- **Claude API 不支持音频输入**，所以不能用来听歌。
+
+## 模型结论（用户实测 7 首歌之后）
+
+- **打标签首选 GPT-6.3 Astra，不开思考**：「少量思考」几乎一样，但更贵。它判断乐器和音色最准。
+- **风格不要全靠 AI**：GPT 把一首 lo-fi 混音判成 neo trance，把 Ycore 判成 hard trance。风格以平台标签为主，AI 只作参考。
+- **待确认**：two piece 的「Don't Blow Away」有没有人声。GPT 说没有，其他模型说有。
+- **Essentia.js 已在 v0.9.0 删掉**：判断不准，而且在主线程跑，会把 Spotify 卡死。不要再加回来。
+
+## 踩过的坑
+
+- **v0.9.2 前**：放本地歌时打开「正在听」页会死循环。`refreshNowTag` 对非 Spotify 歌把 `nowTag.uri` 设成 null，渲染时发现「不一样」就再读一遍，Promise 微任务一直循环，界面卡死。现在本地歌会记下它自己的地址。以后写「状态不一致就刷新」的逻辑，一定要能收敛到一致。
+- **标签条位置**：不能用通用的 `footer` 找播放栏，页面内容里也有 `footer`。现在只认真正的播放栏，算出来的位置不对就退回左下角。
+- **标签条找不到**：以前点 × 会把它永久关掉，用户找不回来。v0.9.6 改成只隐藏当前这首，并在升级时重新打开一次（`settings._nbFix1`）。
+- **Spotify 重画播放栏**会把插件加的信息冲掉，所以有一个定时器每 1.5 秒检查一次，发现没了就补回去。
+
+## 测试
+
+```
+cd tests
+npm install        # 第一次需要（jsdom、fake-indexeddb）
+npm test           # 依次跑 test / liked / queue / persist
+```
+
+- `test.mjs`：主测试，大约 2–3 分钟。模拟了 Spotify、豆包（含额度用完）、OpenAI、Gemini、MusicBrainz、社区缓存；覆盖筛选、重新打标签、标签条、制作分析选模型、情绪来源、音色筛选、发行日期列和排序、播放栏信息、本地歌匹配。
+- `liked.mjs`：点赞页（包括 `LibraryAPI.getTracks` 那条路径），以及「只自动分析已收藏的歌」。
+- `queue.mjs`：清空播放队列按钮。
+- `persist.mjs`：localStorage 被清空后，设置能从 IndexedDB 恢复。
+- 测试只看输出里的关键行（AI view、INST view、COL…、NP:、LOCALTAG…），不是断言式测试。改完后对比这些行有没有变化。
+- 模拟 `Player.addEventListener` 时要支持注册多个监听器，插件注册了不止一个 `songchange`。
+
+## 待办 / 没定下来的
+
+- 用户还没确认的：
+  - 点赞页筛选后能不能正常显示（v0.9.5）
+  - 发行日期列的列宽和对齐
+  - 播放栏信息的位置（v0.9.4）
+  - 放本地歌时还卡不卡（v0.9.2）
+- 用户还没回答的旧问题，没得到同意不要做：
+  - Splice 相似素材的方案 A / B
+  - 之前建议的其他新功能（推荐的是 1、2、7）
+- 本地歌曲还不能进入歌单筛选（分析时只处理 `spotify:track:`）。
+- 可以考虑：让用户在设置里选发行日期的显示格式（只显示年、年-月等）。
