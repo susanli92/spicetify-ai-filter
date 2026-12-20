@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.0
+// VERSION: 0.9.1
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.0";
+  const VERSION = "0.9.1";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1165,9 +1165,14 @@
   /* ------------------------------------------------------------------ *
    * 歌单内容读取 + 原歌单视图替换（直接显示筛选结果，不新建歌单）
    * ------------------------------------------------------------------ */
-  let prevGetContents = PlaylistAPI.getContents.bind(PlaylistAPI);
-  let prevGetPlaylist = PlaylistAPI.getPlaylist ? PlaylistAPI.getPlaylist.bind(PlaylistAPI) : null;
-  let prevPlay = Platform.PlayerAPI?.play ? Platform.PlayerAPI.play.bind(Platform.PlayerAPI) : null;
+  // 记住 Spotify 原本的函数，只记一次。之后不管别的插件怎么包装，我们都直接调用原函数，
+  // 避免和 Sort-Play 互相一层层套娃（套得越多越卡，最后整个页面无响应）
+  const ORIG_GET_CONTENTS = PlaylistAPI.getContents.__aifOrig || PlaylistAPI.getContents.bind(PlaylistAPI);
+  const ORIG_GET_PLAYLIST = PlaylistAPI.getPlaylist ? (PlaylistAPI.getPlaylist.__aifOrig || PlaylistAPI.getPlaylist.bind(PlaylistAPI)) : null;
+  const ORIG_PLAY = Platform.PlayerAPI?.play ? (Platform.PlayerAPI.play.__aifOrig || Platform.PlayerAPI.play.bind(Platform.PlayerAPI)) : null;
+  const prevGetContents = ORIG_GET_CONTENTS;
+  const prevGetPlaylist = ORIG_GET_PLAYLIST;
+  const prevPlay = ORIG_PLAY;
 
   // 「已点赞的歌曲」：Spotify 内部当成一个特殊歌单，编号有好几种写法，统一成一个
   const LIKED = "spotify:user:@me:collection";
@@ -1237,7 +1242,6 @@
 
   function installHooks() {
     if (!PlaylistAPI.getContents.__aif) {
-    prevGetContents = PlaylistAPI.getContents.bind(PlaylistAPI);
     PlaylistAPI.getContents = async function (uri, options) {
       if (typeof uri === "string" && viewFilters.has(canon(uri))) {
         try {
@@ -1250,10 +1254,10 @@
       return options === undefined ? prevGetContents(uri) : prevGetContents(uri, options);
     };
     PlaylistAPI.getContents.__aif = true;
+    PlaylistAPI.getContents.__aifOrig = ORIG_GET_CONTENTS;
     }
 
     if (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) {
-      prevGetPlaylist = PlaylistAPI.getPlaylist.bind(PlaylistAPI);
       PlaylistAPI.getPlaylist = async function (uri, metaOpts, contentsOpts) {
         const res = await prevGetPlaylist(uri, metaOpts, contentsOpts);
         if (res?.contents && typeof uri === "string" && viewFilters.has(canon(uri))) {
@@ -1267,10 +1271,10 @@
         return res;
       };
       PlaylistAPI.getPlaylist.__aif = true;
+      PlaylistAPI.getPlaylist.__aifOrig = ORIG_GET_PLAYLIST;
     }
 
     if (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif) {
-      prevPlay = Platform.PlayerAPI.play.bind(Platform.PlayerAPI);
       Platform.PlayerAPI.play = async function (context, origin, options) {
         const ctxUri = typeof context === "string" ? context : context?.uri;
         if (typeof ctxUri === "string" && viewFilters.has(canon(ctxUri)) && !(typeof context === "object" && context?.pages)) {
@@ -1294,14 +1298,19 @@
         return prevPlay.apply(this, arguments);
       };
       Platform.PlayerAPI.play.__aif = true;
+      Platform.PlayerAPI.play.__aifOrig = ORIG_PLAY;
     }
   }
 
   // 其他插件（比如 Sort-Play）后加载时会把这些接管覆盖掉：有筛选生效时定时检查，被盖掉就重新接上
+  let retakes = 0, retakeWin = Date.now();
   setInterval(() => {
     if (!viewFilters.size) return;
+    if (Date.now() - retakeWin > 60000) { retakes = 0; retakeWin = Date.now(); }
+    if (retakes >= 5) return; // 一分钟内被覆盖太多次，说明在和别的插件抢，先不抢了
     if (!PlaylistAPI.getContents.__aif || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
       WARN("播放/歌单接管被其他插件覆盖，重新接管");
+      retakes++;
       installHooks();
     }
   }, 1500);
