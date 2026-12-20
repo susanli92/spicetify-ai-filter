@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.7.2
+// VERSION: 0.8.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.7.2";
+  const VERSION = "0.8.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -77,7 +77,10 @@
     doubaoTagEffort: "",        // 打标签开思考时的强度 low/medium/high（空 = 模型默认）
     doubaoProdModel: "",        // 制作分析用的豆包模型（空 = 2.2 Turbo）
     doubaoProdEffort: "high",   // 制作分析的思考强度
-    tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini
+    tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini | openai
+    openaiKey: "",              // OpenAI API Key（听音频用）
+    openaiAudioModel: "",       // 留空 = gpt-6.3-astra
+    openaiTagEffort: "",        // 打标签的思考强度 low/medium/high（空 = 模型默认）
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
   };
@@ -1666,9 +1669,39 @@
    * ------------------------------------------------------------------ */
   const AUDIO_MODEL_DEFAULT = "gemini-3.8-flash";
   const geminiAudioKey = () => (settings.geminiKey || (settings.aiProvider === "gemini" ? settings.aiKey : "")).trim();
-  const tagProvider = () => settings.tagProvider === "gemini" ? "gemini" : settings.tagProvider === "doubao" ? "doubao" : (settings.doubaoKey ? "doubao" : "gemini");
-  const tagReady = () => (tagProvider() === "doubao" ? !!settings.doubaoKey.trim() : !!geminiAudioKey());
-  const PROVIDER_NAME = { doubao: "豆包", gemini: "Gemini" };
+  const tagProvider = () => ["gemini", "doubao", "openai"].includes(settings.tagProvider) ? settings.tagProvider : (settings.doubaoKey ? "doubao" : "gemini");
+  const openaiKeyEff = () => (settings.openaiKey || (settings.aiProvider === "openai" && /api\.openai\.com/.test(settings.aiBaseUrl || "") ? settings.aiKey : "")).trim();
+  const tagReady = () => { const p = tagProvider(); return p === "doubao" ? !!settings.doubaoKey.trim() : p === "openai" ? !!openaiKeyEff() : !!geminiAudioKey(); };
+  const PROVIDER_NAME = { doubao: "豆包", gemini: "Gemini", openai: "OpenAI" };
+
+  // OpenAI：Responses API 直接听音频（GPT-6.3 Astra）
+  const OPENAI_AUDIO_DEFAULT = "gpt-6.3-astra";
+  let lastOpenaiUsage = null;
+  async function openaiAudio(system, text, b64, { model = "", effort = "" } = {}) {
+    const key = openaiKeyEff();
+    if (!key) throw new Error("请先在「设置 → OpenAI」里填写 API Key");
+    const m = (model || settings.openaiAudioModel || OPENAI_AUDIO_DEFAULT).trim();
+    const content = [];
+    if (b64) content.push({ type: "input_audio", audio_url: `data:audio/mpeg;base64,${b64}` });
+    content.push({ type: "input_text", text });
+    let j;
+    try {
+      j = await fetchJson("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model: m, instructions: system, input: [{ role: "user", content }], ...(effort ? { reasoning: { effort } } : {}) }),
+      }, 240000);
+    } catch (e) {
+      const body = String(e.body || "");
+      let msg = e.message;
+      try { msg = JSON.parse(body)?.error?.message || msg; } catch (_) {}
+      const err = new Error({ 401: "OpenAI Key 无效", 404: `找不到模型「${m}」或你的账号没有权限`, 429: "OpenAI 调用太频繁或额度不足" }[e.status] ? `${{ 401: "OpenAI Key 无效", 404: `找不到模型「${m}」或你的账号没有权限`, 429: "OpenAI 调用太频繁或额度不足" }[e.status]}（${msg}）` : `OpenAI 调用失败：${msg}`);
+      err.status = e.status;
+      throw err;
+    }
+    lastOpenaiUsage = { input: j.usage?.input_tokens ?? null, output: j.usage?.output_tokens ?? null, reasoning: j.usage?.output_tokens_details?.reasoning_tokens ?? null, model: m };
+    return j.output_text || (j.output || []).filter((x) => x.type === "message").flatMap((x) => x.content || []).filter((c) => c.type === "output_text").map((c) => c.text).join("\n");
+  }
   // 让 AI 从还没归类的场景里提炼新关键词
   async function organizeSceneKeys(scenes) {
     const system = "你是音乐编辑。给出一组歌曲场景描述，请提炼出能概括它们的场景关键词，每个 2-4 个字，概括时间/天气/地点/活动（如 海边、天台、露营、泡澡、书店）。" +
@@ -1680,6 +1713,7 @@
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return parseJsonLoose(text).keywords || [];
     }
+    if (tagProvider() === "openai") return parseJsonLoose(await openaiAudio(system, user, null, { effort: "low" })).keywords || [];
     return (await geminiGenerate([{ text: user }], {}, system)).keywords || [];
   }
 
@@ -1690,6 +1724,10 @@
       try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { model: tagDoubaoModel(), noThinking: settings.doubaoTagNoThinking, effort: settings.doubaoTagEffort }); }
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "豆包" });
+    }
+    if (tagProvider() === "openai") {
+      const text = await openaiAudio(TAG_SYSTEM, ctx, b64, { effort: settings.openaiTagEffort });
+      return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "OpenAI" });
     }
     const parts = b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text: ctx }] : [{ text: ctx }];
     return Object.assign(cleanTags(await geminiGenerate(parts), src), { by: "Gemini" });
@@ -2809,12 +2847,13 @@
     if (item?.uri !== nowTag.uri) refreshNowTag().then(rerenderTagTab);
     const untagged = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records).filter((r) => !r.aiTags) : [];
     body.innerHTML = `
-      ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要豆包或 Gemini 的 Key，请先在「设置」里填写。</p>`}
+      ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要豆包、Gemini 或 OpenAI 的 Key，请先在「设置」里填写。</p>`}
       <div class="aif-row" style="margin-bottom:10px"><span class="aif-note">打标签用</span>
         <select class="aif-in" data-a="prov">
           <option value="auto" ${settings.tagProvider === "auto" ? "selected" : ""}>自动（有豆包 Key 就用豆包）</option>
           <option value="doubao" ${settings.tagProvider === "doubao" ? "selected" : ""}>豆包</option>
           <option value="gemini" ${settings.tagProvider === "gemini" ? "selected" : ""}>Gemini</option>
+          <option value="openai" ${settings.tagProvider === "openai" ? "selected" : ""}>OpenAI</option>
         </select><span class="aif-note">当前：${PROVIDER_NAME[tagProvider()]}</span></div>
       <div class="aif-sec"><span class="aif-lbl">正在播放</span>
         ${isTrackUri(item?.uri) ? `<div class="aif-track" style="border:0">
@@ -3026,6 +3065,8 @@
     { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
     { id: "t22-low", label: "豆包 2.2 Turbo · 少量思考", prov: "doubao", model: DOUBAO_T22, effort: "low" },
     { id: "t22-high", label: "豆包 2.2 Turbo · 深度思考", prov: "doubao", model: DOUBAO_T22, effort: "high", def: true },
+    { id: "oa-astra", label: "OpenAI GPT-6.3 Astra", prov: "openai", model: OPENAI_AUDIO_DEFAULT },
+    { id: "oa-astra-low", label: "OpenAI GPT-6.3 Astra · 少量思考", prov: "openai", model: OPENAI_AUDIO_DEFAULT, effort: "low" },
     { id: "gem-38", label: "Gemini 3.8 Flash", prov: "gemini", model: "gemini-3.8-flash", onlyTag: true },
     { id: "gem-35l", label: "Gemini 3.5 Flash-Lite（最快）", prov: "gemini", model: "gemini-3.5-flash-lite", onlyTag: true },
     { id: "gem-4", label: "Gemini 4 Argon（最强）", prov: "gemini", model: "gemini-4-argon", onlyTag: true },
@@ -3073,7 +3114,7 @@
           <div class="aif-row"><span class="aif-note">测试内容</span>
             <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音乐制作分析</option></select></div>
           <div class="aif-chips" style="max-height:none">${confs.map((c) => {
-            const ok = c.prov === "gemini" ? hasGemini : c.prov === "essentia" ? true : hasDoubao;
+            const ok = c.prov === "gemini" ? hasGemini : c.prov === "essentia" ? true : c.prov === "openai" ? !!openaiKeyEff() : hasDoubao;
             return `<label class="aif-chip ${cmpState.picked.has(c.id) && ok ? "inc" : ""}" style="${ok ? "" : "opacity:.4"}"><input type="checkbox" data-c="${c.id}" ${cmpState.picked.has(c.id) && ok ? "checked" : ""} ${ok ? "" : "disabled"} style="display:none">${esc(c.label)}</label>`;
           }).join("")}</div>
           <p class="aif-note">每个模型都会实际调用一次并计费（深度思考的 2.2 Turbo 最贵，一次约几分钱到一毛多）。豆包模型要先在火山方舟开通。</p>
@@ -3088,7 +3129,7 @@
             ${r.ess ? essCard(r.ess) : ""}
             ${r.text ? `<div class="aif-md">${mdToHtml(r.text)}</div>` : ""}
             ${r.status === "done" && !r.error && r.conf.prov !== "essentia" ? `<div class="aif-row" style="margin-top:6px">
-              ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>`}
+              ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : (r.conf.prov === "doubao" ? `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>` : "")}
             </div>` : ""}
           </div>`).join("")}</div>
       </div>`;
@@ -3109,6 +3150,7 @@
     cmpModal.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => {
       const c = CMP_CONFIGS().find((x) => x.id === b.dataset.use);
       if (c.prov === "gemini") { settings.tagProvider = "gemini"; settings.audioModel = c.model; }
+      else if (c.prov === "openai") { settings.tagProvider = "openai"; settings.openaiAudioModel = c.model; settings.openaiTagEffort = c.effort || ""; }
       else Object.assign(settings, { tagProvider: "doubao", doubaoTagModel: c.model, doubaoTagNoThinking: !!c.noThinking, doubaoTagEffort: c.effort || "" });
       saveSettings(); notify(`打标签改用：${c.label}`);
     }));
@@ -3139,7 +3181,7 @@
   async function runCompare() {
     if (cmpState.running) return;
     const confs = CMP_CONFIGS().filter((c) => cmpState.picked.has(c.id) && !(cmpState.task === "prod" && c.onlyTag))
-      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : c.prov === "essentia" ? true : settings.doubaoKey.trim()));
+      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : c.prov === "essentia" ? true : c.prov === "openai" ? openaiKeyEff() : settings.doubaoKey.trim()));
     if (!confs.length) { notify("先选至少一个模型", true); return; }
     cmpState.running = true;
     cmpState.results = confs.map((conf) => ({ conf, status: "busy" }));
@@ -3156,6 +3198,12 @@
           if (!prep.b64) throw new Error("这首歌没有试听片段，Essentia 没法分析");
           r.ess = prep.ess || (await essentiaAnalyzeBytes(b64ToBytes(prep.b64)));
           if (!prep.ess) await saveEss(idOf(cmpState.uri), r.ess);
+        } else if (r.conf.prov === "openai") {
+          const sys = cmpState.task === "tag" ? TAG_SYSTEM : PROD_SYSTEM;
+          const text = await openaiAudio(sys, prep.ctx, prep.b64, { model: r.conf.model, effort: r.conf.effort || "" });
+          if (cmpState.task === "tag") r.tags = Object.assign(cleanTags(parseJsonLoose(text), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
+          else r.text = text;
+          r.usage = lastOpenaiUsage;
         } else if (r.conf.prov === "gemini") {
           const parts = prep.b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: prep.b64 } }, { text: prep.ctx }] : [{ text: prep.ctx }];
           r.tags = Object.assign(cleanTags(await geminiGenerate(parts, {}, TAG_SYSTEM, r.conf.model), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
@@ -3292,6 +3340,11 @@
         <label class="aif-chk"><input type="checkbox" data-s="autoTagOnlySaved" ${settings.autoTagOnlySaved ? "checked" : ""}>只自动分析已收藏的歌（点赞过，或在你的歌单里）</label>
         <label class="aif-chk"><input type="checkbox" data-s="tagKnowledgeFallback" ${settings.tagKnowledgeFallback ? "checked" : ""}>拿不到音频时按歌名和数据推测（会标明「推测」）</label>
         <p class="aif-note">顺序：Spotify 30 秒试听 → YouTube（Gemini 直接读公开视频，不下载）→ 推测。标签以情绪和场景为主，会出现在「筛选」页，也能被 AI 筛选用到。</p>
+      </div>
+      <div class="aif-sec"><span class="aif-lbl">OpenAI（直接听音频）</span>
+        <input class="aif-in w" data-k="openaiKey" type="password" placeholder="OpenAI API Key（platform.openai.com）" value="${esc(settings.openaiKey)}" style="margin-bottom:6px">
+        <input class="aif-in w" data-k="openaiAudioModel" placeholder="听音频的模型（留空默认 ${OPENAI_AUDIO_DEFAULT}）" value="${esc(settings.openaiAudioModel)}" style="margin-bottom:6px">
+        <p class="aif-note">可以在「正在听」页把打标签换成 OpenAI，或者在对比测试里和其他模型比一比。Key 只保存在本机，直接发给 OpenAI。</p>
       </div>
       <div class="aif-sec"><span class="aif-lbl">豆包（火山方舟）· 音乐制作分析</span>
         <input class="aif-in w" data-k="doubaoKey" type="password" placeholder="火山方舟 API Key（console.volcengine.com/ark 创建）" value="${esc(settings.doubaoKey)}" style="margin-bottom:6px">
