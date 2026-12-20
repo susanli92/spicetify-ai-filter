@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.5
+// VERSION: 0.8.6
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.5";
+  const VERSION = "0.8.6";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -67,6 +67,7 @@
     youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
     tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
     genreSources: null,         // 风格列表只用哪些来源（null = 全部）
+    moodSources: null,          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
     // 豆包（火山方舟）音乐制作分析
     doubaoKey: "",
     doubaoModel: "",
@@ -821,8 +822,15 @@
     r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
   }
 
+  const MOOD_SOURCES = [["ai", "AI 听歌"], ["data", "Spotify 音频数据"], ["tags", "平台标签"]];
+  function recomputeMoods(r) {
+    const sel = Array.isArray(settings.moodSources) && settings.moodSources.length ? settings.moodSources : null;
+    const set = new Set();
+    for (const [k] of MOOD_SOURCES) if (!sel || sel.includes(k)) for (const m of r.moodsBy?.[k] || []) set.add(m);
+    r.moods = [...set];
+  }
   function finalizeRecord(r) {
-    const moodSet = new Set(moodsFromFeatures(r.f));
+    const moodData = moodsFromFeatures(r.f), moodTags = new Set(), moodAi = new Set();
     const enabled = {
       spotifyTrack: settings.srcSpotifyTrack, spotifyArtist: settings.srcSpotifyArtist, everynoise: settings.srcEveryNoise,
       lastfmArtist: settings.srcLastfmArtist, lastfmTrack: settings.srcLastfmTrack, deezer: settings.srcDeezer,
@@ -835,7 +843,7 @@
       for (const t of list || []) {
         const n = normTag(t);
         if (!n) continue;
-        if (MOOD_TAGS[n]) { moodSet.add(MOOD_TAGS[n]); continue; }
+        if (MOOD_TAGS[n]) { moodTags.add(MOOD_TAGS[n]); continue; }
         if (r.artists.some((a) => (a.name || "").toLowerCase() === n)) continue;
         if (!out.includes(n)) out.push(n);
       }
@@ -844,12 +852,13 @@
     if (r.aiTags) {
       const ai = (r.aiTags.genres || []).map(normTag).filter(Boolean);
       if (ai.length) r.genreSrc.ai = [...new Set(ai)];
-      for (const m of r.aiTags.moods || []) moodSet.add(m);
+      for (const m of r.aiTags.moods || []) moodAi.add(m);
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
     r.sceneKeys = sceneKeysOf(r.scenes, r.aiTags?.sceneKeys);
     recomputeGenres(r);
-    r.moods = [...moodSet];
+    r.moodsBy = { ai: [...moodAi], data: moodData, tags: [...moodTags] };
+    recomputeMoods(r);
     r.camelot = camelotOf(r.f);
     r.vocal = r.f?.instr == null ? null : r.f.instr >= 50 ? "instrumental" : "vocal";
     return r;
@@ -2576,6 +2585,10 @@
       `<button class="aif-chip aif-srcchip ${!selSrc || selSrc.includes(k) ? "inc" : ""}" data-src="${k}" title="${srcCount.get(k)} 首有这个来源的风格">${esc(label)}<small>${srcCount.get(k)}</small></button>`).join("")
       + (selSrc ? `<button class="aif-chip" data-src="__all">全部</button>` : "")
       || '<span class="aif-note">还没有任何风格来源的数据</span>';
+    const mSel = Array.isArray(settings.moodSources) && settings.moodSources.length ? settings.moodSources : null;
+    const mCount = new Map(MOOD_SOURCES.map(([k]) => [k, a.records.filter((r) => r.moodsBy?.[k]?.length).length]));
+    const moodSrcChips = MOOD_SOURCES.filter(([k]) => mCount.get(k)).map(([k, label]) =>
+      `<button class="aif-chip aif-srcchip ${!mSel || mSel.includes(k) ? "inc" : ""}" data-msrc="${k}" title="${mCount.get(k)} 首有这个来源的情绪">${label}<small>${mCount.get(k)}</small></button>`).join("");
     const bgJob = job && job.phase === "slow" && job.uri === uri;
     body.innerHTML = `
       ${bgJob ? `<div class="aif-bg"><p class="aif-note">⏳ 后台补充风格中，可以先用，补完会自动更新：<span>${esc(progMsg)}</span></p><div class="aif-prog"><i style="width:${Math.round(progPct * 100)}%"></i></div><button class="aif-ghost" data-a="bgstop" style="padding:3px 10px;font-size:11px">停止后台补充</button></div>` : ""}
@@ -2593,7 +2606,8 @@
         </div>
         <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>
       </div>
-      <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
+      <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div>
+        <div class="aif-srcrow"><span class="aif-note">来源：</span>${moodSrcChips}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
       <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : ""}</div>
         ${fac.scenes.length || uncovered.length ? [...SCENE_GROUPS, ["新增", learnedList()]].map(([gname, keys]) => {
           const present = keys.map(([k]) => [k, sceneCount.get(k)]).filter(([, n]) => n);
@@ -2749,6 +2763,24 @@
         settings.genreSources = sel;
         saveSettings();
         for (const an of analyses.values()) { an.records.forEach(recomputeGenres); an.facets = facetsOf(an.records); }
+        renderPanel(); apply();
+      };
+    });
+    body.querySelectorAll("[data-msrc]").forEach((el) => {
+      el.onclick = () => {
+        const k = el.dataset.msrc;
+        const avail = MOOD_SOURCES.map(([x]) => x).filter((x) => a.records.some((r) => r.moodsBy?.[x]?.length));
+        let sel = Array.isArray(settings.moodSources) && settings.moodSources.length ? [...settings.moodSources] : [...avail];
+        if (sel.includes(k)) {
+          sel = sel.filter((x) => x !== k);
+          if (!sel.some((x) => avail.includes(x))) { notify("至少要留一个来源", true); return; }
+        } else sel.push(k);
+        if (avail.every((x) => sel.includes(x))) sel = null;
+        settings.moodSources = sel;
+        saveSettings();
+        for (const an of analyses.values()) { an.records.forEach(recomputeMoods); an.facets = facetsOf(an.records); }
+        const keep = new Set(facetsOf(a.records).moods.map(([m]) => m));
+        f.moods = f.moods.filter((m) => keep.has(m));
         renderPanel(); apply();
       };
     });
