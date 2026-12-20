@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.6
+// VERSION: 0.5.7
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.6";
+  const VERSION = "0.5.7";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1159,7 +1159,7 @@
   }
 
   function installHooks() {
-    if (PlaylistAPI.getContents.__aif) return;
+    if (!PlaylistAPI.getContents.__aif) {
     prevGetContents = PlaylistAPI.getContents.bind(PlaylistAPI);
     PlaylistAPI.getContents = async function (uri, options) {
       if (typeof uri === "string" && viewFilters.has(uri)) {
@@ -1173,6 +1173,7 @@
       return options === undefined ? prevGetContents(uri) : prevGetContents(uri, options);
     };
     PlaylistAPI.getContents.__aif = true;
+    }
 
     if (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) {
       prevGetPlaylist = PlaylistAPI.getPlaylist.bind(PlaylistAPI);
@@ -1216,6 +1217,39 @@
         return prevPlay.apply(this, arguments);
       };
       Platform.PlayerAPI.play.__aif = true;
+    }
+  }
+
+  // 其他插件（比如 Sort-Play）后加载时会把这些接管覆盖掉：有筛选生效时定时检查，被盖掉就重新接上
+  setInterval(() => {
+    if (!viewFilters.size) return;
+    if (!PlaylistAPI.getContents.__aif || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
+      WARN("播放/歌单接管被其他插件覆盖，重新接管");
+      installHooks();
+    }
+  }, 1500);
+
+  // 直接播放筛选结果（不依赖 Spotify 的播放按钮，不受其他插件影响）
+  async function playFiltered(uri, shuffle = false) {
+    const st = viewFilters.get(uri);
+    if (!st) { notify("当前没有生效的筛选", true); return; }
+    let items = st.cache.get("");
+    if (!items) { try { items = await filteredItems(uri, undefined); } catch (_) { items = []; } }
+    if (!items.length) { notify("筛选结果是空的", true); return; }
+    const list = items.map((t) => ({ uri: t.uri, uid: t.uid ?? "" }));
+    let order = list;
+    if (shuffle) {
+      order = [...list];
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    }
+    try {
+      const base = prevPlay || Platform.PlayerAPI.play.bind(Platform.PlayerAPI);
+      await base({ uri, url: `context://${uri}`, pages: [{ items: order }] }, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 } });
+      notify(`正在播放筛选结果：${order.length} 首${shuffle ? "（随机）" : ""}`);
+    } catch (e) {
+      WARN("按上下文播放失败，改用播放 + 队列", e);
+      await playTracks(order.slice(0, 300).map((t) => t.uri));
+      if (order.length > 300) notify("只加入了前 300 首到队列", true);
     }
   }
 
@@ -2241,6 +2275,8 @@
     const n = a.records.filter((r) => matches(r, f)).length;
     const active = isActive(f);
     foot.innerHTML = `<span class="aif-count">匹配 <b>${active ? n : a.records.length}</b> / ${a.records.length} 首</span>
+      <button class="aif-go" data-a="playf" ${active && n ? "" : "disabled"} title="播放筛选出来的歌">播放</button>
+      <button class="aif-ghost" data-a="shuf" ${active && n ? "" : "disabled"} title="随机播放筛选出来的歌">随机</button>
       <button class="aif-ghost" data-a="reset">清除</button>
       <button class="aif-ghost" data-a="re" title="重新分析（例如开了新的数据来源之后）">↻</button>`;
 
@@ -2248,7 +2284,9 @@
     const changed = () => { apply(); updateCount(); };
     const updateCount = () => {
       const c = panel.querySelector(".aif-count b");
-      if (c) c.textContent = isActive(f) ? a.records.filter((r) => matches(r, f)).length : a.records.length;
+      const cnt = isActive(f) ? a.records.filter((r) => matches(r, f)).length : a.records.length;
+      if (c) c.textContent = cnt;
+      for (const k of ["playf", "shuf"]) { const b = panel.querySelector(`[data-a="${k}"]`); if (b) b.disabled = !(isActive(f) && cnt); }
     };
     body.querySelectorAll(".aif-chip").forEach((el) => {
       el.onclick = () => {
@@ -2366,6 +2404,8 @@
     });
     const clearAi = body.querySelector('[data-a="clearai"]');
     if (clearAi) clearAi.onclick = () => { f.aiPicked = null; f.aiLabel = ""; renderPanel(); apply(); };
+    foot.querySelector('[data-a="playf"]').onclick = async () => { applyCurrent(uri); await sleep(50); playFiltered(uri, false); };
+    foot.querySelector('[data-a="shuf"]').onclick = async () => { applyCurrent(uri); await sleep(50); playFiltered(uri, true); };
     foot.querySelector('[data-a="reset"]').onclick = () => { filters.set(uri, emptyFilter()); clearViewFilter(uri); renderPanel(); };
     foot.querySelector('[data-a="re"]').onclick = () => { if (job) { notify("正在分析中，请稍等"); return; } analyses.delete(uri); startAnalysis(uri); };
   }
