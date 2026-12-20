@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.3
+// VERSION: 0.5.4
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.3";
+  const VERSION = "0.5.4";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -72,6 +72,7 @@
     doubaoViaProxy: false,      // 浏览器直连被拦时，经 Spicetify CORS 代理转发（Key 会经过代理服务器）
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
+    learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
   };
   const DEFAULT_MODELS = {
     gemini: "gemini-3.6-flash",
@@ -709,12 +710,40 @@
     ]],
   ];
   const SCENE_KEY_LIST = SCENE_GROUPS.flatMap(([, keys]) => keys);
-  function sceneKeysOf(scenes) {
-    const out = [];
-    for (const [key, words] of SCENE_KEY_LIST) {
-      if ((scenes || []).some((sc) => words.some((w) => sc.includes(w)))) out.push(key);
+  const learnedList = () => Object.entries(settings.learnedScenes || {});
+  const allSceneKeys = () => [...SCENE_KEY_LIST, ...learnedList()];
+  // 一个词已经被某个关键词覆盖了吗？返回那个关键词
+  function coveredBy(word) {
+    for (const [key, words] of allSceneKeys()) {
+      if (key === word || words.some((w) => word.includes(w) || (w.length >= 2 && w.includes(word)))) return key;
     }
-    return out;
+    return null;
+  }
+  function sceneKeysOf(scenes, aiKeys = []) {
+    const out = new Set();
+    for (const [key, words] of allSceneKeys()) {
+      if ((scenes || []).some((sc) => words.some((w) => sc.includes(w)))) out.add(key);
+    }
+    for (const k of aiKeys || []) { const c = coveredBy(k); if (c) out.add(c); }
+    return [...out];
+  }
+  // 把新关键词加进词表；返回真正新增的
+  function learnSceneKeys(keys) {
+    const added = [];
+    for (let k of keys || []) {
+      k = String(k || "").trim().replace(/[，。、,.\s]/g, "");
+      if (k.length < 2 || k.length > 6 || coveredBy(k)) continue;
+      settings.learnedScenes = { ...(settings.learnedScenes || {}), [k]: [k] };
+      added.push(k);
+    }
+    if (added.length) { saveSettings(); refreshSceneKeys(); }
+    return added;
+  }
+  function refreshSceneKeys() {
+    for (const a of analyses.values()) {
+      for (const r of a.records) r.sceneKeys = sceneKeysOf(r.scenes, r.aiTags?.sceneKeys);
+      a.facets = facetsOf(a.records);
+    }
   }
 
   // 风格来源（显示名）
@@ -760,7 +789,7 @@
       for (const m of r.aiTags.moods || []) moodSet.add(m);
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
-    r.sceneKeys = sceneKeysOf(r.scenes);
+    r.sceneKeys = sceneKeysOf(r.scenes, r.aiTags?.sceneKeys);
     recomputeGenres(r);
     r.moods = [...moodSet];
     r.camelot = camelotOf(r.f);
@@ -1399,6 +1428,20 @@
   const tagProvider = () => settings.tagProvider === "gemini" ? "gemini" : settings.tagProvider === "doubao" ? "doubao" : (settings.doubaoKey ? "doubao" : "gemini");
   const tagReady = () => (tagProvider() === "doubao" ? !!settings.doubaoKey.trim() : !!geminiAudioKey());
   const PROVIDER_NAME = { doubao: "豆包", gemini: "Gemini" };
+  // 让 AI 从还没归类的场景里提炼新关键词
+  async function organizeSceneKeys(scenes) {
+    const system = "你是音乐编辑。给出一组歌曲场景描述，请提炼出能概括它们的场景关键词，每个 2-4 个字，概括时间/天气/地点/活动（如 海边、天台、露营、泡澡、书店）。" +
+      '尽量少而通用，同类合并，最多 20 个。只输出 JSON：{"keywords":["..."]}';
+    const user = `已有关键词（不要重复）：${allSceneKeys().map(([k]) => k).join("、")}\n\n场景：\n${scenes.slice(0, 300).join("\n")}`;
+    let text;
+    if (tagProvider() === "doubao") {
+      try { text = await doubaoAnalyze(user, null, system); }
+      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
+      return parseJsonLoose(text).keywords || [];
+    }
+    return (await geminiGenerate([{ text: user }], {}, system)).keywords || [];
+  }
+
   // 用选定的 AI 听音频打标签（b64 为空时只按文字推测）
   async function tagWithProvider(ctx, b64, src) {
     if (tagProvider() === "doubao") {
@@ -1475,19 +1518,20 @@
     "根据提供的音频（或视频里的音乐）和歌曲信息，输出 JSON：",
     '{"moods":["3-6 个中文情绪/氛围词，如 忧郁、温暖、躁动、梦幻、性感、紧张、治愈、空灵、怀旧、亢奋"],',
     '"scenes":["3-6 个中文场景，具体一点，如 深夜开车、凌晨四点的 after party、下雨天窗边、健身冲刺、日落海边、专注写代码、周末早午餐；尽量写清时间、天气、地点或在做什么"],',
+    '"sceneKeys":["2-4 个场景关键词，每个 2-4 个字，概括时间/天气/地点/活动，如 海边、雨天、深夜、开车、健身房、咖啡馆、天台、露营"],',
     '"vibe":"一句中文画面感描述，不超过 40 字",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。只输出 JSON。",
   ].join("\n");
 
-  async function geminiGenerate(parts, extraConfig = {}) {
+  async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM) {
     const key = geminiAudioKey();
     if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
     const first = (settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
     const models = [...new Set([first, ...GEMINI_FALLBACKS])];
     const body = JSON.stringify({
-      systemInstruction: { parts: [{ text: TAG_SYSTEM }] },
+      systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts }],
       generationConfig: { responseMimeType: "application/json", ...extraConfig },
     });
@@ -1531,6 +1575,7 @@
     const arr = (x, n) => (Array.isArray(x) ? x.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim()).slice(0, n) : []);
     return {
       moods: arr(o.moods, 6), scenes: arr(o.scenes, 6), genres: arr(o.genres, 3).map((g) => g.toLowerCase()),
+      sceneKeys: arr(o.sceneKeys, 4).filter((k) => k.length <= 6),
       instruments: arr(o.instruments, 6), vibe: typeof o.vibe === "string" ? o.vibe.slice(0, 80) : "",
       vocal: typeof o.vocal === "string" ? o.vocal : "", energy: Number.isFinite(+o.energy) ? Math.round(+o.energy) : null,
       src, ts: Date.now(),
@@ -1588,6 +1633,8 @@
       }
       if (!tags) throw new Error("没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
       await dbSetMany("tags", [[id, tags]]);
+      const added = learnSceneKeys(tags.sceneKeys);
+      if (added.length) LOG("学到新场景关键词：", added.join("、"));
       applyTagsToAnalyses(uri, tags);
       return tags;
     })();
@@ -2068,7 +2115,7 @@
       ? `<span class="aif-sel"><button class="aif-mini" data-sel="${kind}:all">全选</button><button class="aif-mini" data-sel="${kind}:none" ${nSelected ? "" : "disabled"}>清空</button></span>`
       : "";
     const chip = (val, n, state, kind) =>
-      `<button class="aif-chip ${state}" data-k="${kind}" data-v="${esc(val)}">${esc(val)}${n != null ? `<small>${n}</small>` : ""}</button>`;
+      `<button class="aif-chip ${state}" data-k="${kind.split(" ")[0]}" ${kind.includes("learned") ? "data-learned" : ""} data-v="${esc(val)}">${esc(val)}${n != null ? `<small>${n}</small>` : ""}</button>`;
     // 双滑块：两端拉到底 = 不限
     const bounds = {
       bpm: [Math.floor(fac.bpm[0] ?? 60), Math.ceil(fac.bpm[1] ?? 200)],
@@ -2094,6 +2141,7 @@
     });
     const cov = fac.coverage;
     const sceneCount = new Map(fac.scenes);
+    const uncovered = [...new Set(a.records.flatMap((r) => (r.scenes || []).filter((sc) => !sceneKeysOf([sc]).length)))];
     // 来源勾选：只显示有数据的来源，并标出各自覆盖了多少首
     const srcCount = new Map();
     for (const r of a.records) for (const k of Object.keys(r.genreSrc || {})) srcCount.set(k, (srcCount.get(k) || 0) + 1);
@@ -2121,10 +2169,11 @@
       </div>
       <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
       <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : ""}</div>
-        ${fac.scenes.length ? SCENE_GROUPS.map(([gname, keys]) => {
+        ${fac.scenes.length || uncovered.length ? [...SCENE_GROUPS, ["新增", learnedList()]].map(([gname, keys]) => {
           const present = keys.map(([k]) => [k, sceneCount.get(k)]).filter(([, n]) => n);
-          return present.length ? `<div class="aif-sgroup"><span class="aif-sgname">${gname}</span><div class="aif-chips">${present.map(([k, n]) => chip(k, n, f.scenes.includes(k) ? "inc" : "", "scene")).join("")}</div></div>` : "";
-        }).join("") : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动打标签」正常听歌。</p>`}
+          return present.length ? `<div class="aif-sgroup"><span class="aif-sgname">${gname}</span><div class="aif-chips">${present.map(([k, n]) => chip(k, n, f.scenes.includes(k) ? "inc" : "", gname === "新增" ? "scene learned" : "scene")).join("")}</div></div>` : "";
+        }).join("") + (uncovered.length ? `<p class="aif-note">${uncovered.length} 个场景还没归到任何关键词 <button class="aif-mini" data-a="orgscene" ${tagReady() ? "" : "disabled"}>AI 整理关键词</button></p>` : "")
+          + (learnedList().length ? `<p class="aif-note">「新增」里的关键词是自动学到的，右键可以删除。</p>` : "") : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动打标签」正常听歌。</p>`}
       </div>
       <div class="aif-sec"><label>BPM</label>
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
@@ -2218,6 +2267,29 @@
     body.querySelector('[data-a="half"]').onchange = (e) => { f.bpmHalfDouble = e.target.checked; changed(); };
     body.querySelector('[data-a="vocal"]').onchange = (e) => { f.vocal = e.target.value; changed(); };
     body.querySelector('[data-a="clearhidden"]')?.addEventListener("click", () => { f.keys = []; f.artists = []; f.text = ""; renderPanel(); apply(); });
+    body.querySelector('[data-a="orgscene"]')?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "整理中…";
+      try {
+        const keys = await organizeSceneKeys(uncovered);
+        const added = learnSceneKeys(keys);
+        notify(added.length ? `新增场景关键词：${added.join("、")}` : "没有找到新的关键词");
+      } catch (err) { notify("整理失败：" + err.message, true); }
+      renderPanel(); apply();
+    });
+    body.querySelectorAll(".aif-chip[data-learned]").forEach((el) => {
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        const k = el.dataset.v;
+        const next = { ...(settings.learnedScenes || {}) };
+        delete next[k];
+        settings.learnedScenes = next;
+        f.scenes = f.scenes.filter((x) => x !== k);
+        saveSettings(); refreshSceneKeys();
+        notify(`已删除关键词「${k}」`);
+        renderPanel(); apply();
+      };
+    });
     body.querySelectorAll("[data-sel]").forEach((el) => {
       el.onclick = () => {
         const [kind, op] = el.dataset.sel.split(":");
