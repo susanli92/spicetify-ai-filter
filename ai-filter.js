@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.2
+// VERSION: 0.5.3
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.2";
+  const VERSION = "0.5.3";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -678,6 +678,45 @@
       vocal: null,
     };
   }
+  // 场景关键词表：AI 写的场景千变万化，筛选时按关键词归类（场景里含有任一同义词就算）
+  const SCENE_GROUPS = [
+    ["时间", [
+      ["清晨", ["清晨", "早晨", "早上", "晨"]], ["午后", ["午后", "下午", "午间", "中午", "午睡"]],
+      ["傍晚", ["傍晚", "黄昏", "日落", "夕阳", "晚霞", "晚风"]], ["深夜", ["深夜", "午夜", "夜晚", "晚上", "夜里", "夜色", "夜"]],
+      ["凌晨", ["凌晨", "破晓", "天亮前"]], ["周末", ["周末", "假日", "假期", "休息日"]],
+    ]],
+    ["天气 / 季节", [
+      ["雨天", ["雨"]], ["晴天", ["晴", "阳光", "烈日", "暖阳"]], ["雪天", ["雪"]], ["阴天 / 雾", ["阴天", "阴沉", "雾"]],
+      ["夏天", ["夏"]], ["冬天", ["冬"]], ["春秋", ["春", "秋", "落叶"]],
+    ]],
+    ["地点", [
+      ["家里 / 卧室", ["家里", "在家", "卧室", "床", "房间", "被窝"]], ["沙发", ["沙发"]], ["阳台 / 窗边", ["阳台", "窗"]],
+      ["咖啡馆", ["咖啡"]], ["酒吧 / 夜店", ["酒吧", "夜店", "club", "俱乐部", "Club"]], ["派对", ["派对", "party", "Party", "狂欢", "after"]],
+      ["音乐节 / 现场", ["音乐节", "现场", "舞台", "演出", "livehouse", "Livehouse"]], ["地下 / 仓库", ["地下", "仓库", "地库", "废弃"]],
+      ["海边", ["海", "沙滩", "海滩", "岛"]], ["户外 / 山林", ["山", "森林", "户外", "露营", "公园", "草地", "田野"]],
+      ["城市 / 街头", ["城市", "街", "都市", "霓虹", "高架", "天台", "楼顶"]], ["车上 / 公路", ["车", "公路", "高速", "环路", "隧道"]],
+      ["健身房", ["健身房"]], ["办公室", ["办公", "工位", "公司"]],
+    ]],
+    ["活动", [
+      ["开车", ["开车", "驾驶", "兜风", "飙车", "自驾", "夜驾"]], ["散步", ["散步", "漫步", "闲逛", "溜达"]],
+      ["跑步", ["跑步", "慢跑", "夜跑", "晨跑"]], ["健身运动", ["健身", "运动", "冲刺", "训练", "撸铁", "燃脂"]],
+      ["跳舞 / 蹦迪", ["跳舞", "蹦迪", "舞池", "摇摆", "起舞"]], ["学习工作", ["学习", "工作", "写代码", "编程", "专注", "加班", "效率"]],
+      ["阅读写作", ["阅读", "看书", "翻书", "杂志", "写作", "日记"]], ["放空发呆", ["发呆", "放空", "冥想", "躺平", "瘫"]],
+      ["睡前", ["睡前", "入睡", "助眠", "失眠", "睡"]], ["通勤", ["通勤", "地铁", "公交", "上班", "下班"]],
+      ["约会 / 恋爱", ["约会", "恋", "情侣", "暧昧", "心动", "浪漫"]], ["独处 / 回忆", ["独处", "一个人", "独自", "回忆", "想念", "思念"]],
+      ["旅行", ["旅行", "旅途", "出发", "飞机", "火车", "远行"]], ["做饭 / 洗澡", ["做饭", "厨房", "家务", "打扫", "澡", "浴"]],
+      ["喝酒 / 聚会", ["喝酒", "微醺", "小酌", "聚会", "朋友"]],
+    ]],
+  ];
+  const SCENE_KEY_LIST = SCENE_GROUPS.flatMap(([, keys]) => keys);
+  function sceneKeysOf(scenes) {
+    const out = [];
+    for (const [key, words] of SCENE_KEY_LIST) {
+      if ((scenes || []).some((sc) => words.some((w) => sc.includes(w)))) out.push(key);
+    }
+    return out;
+  }
+
   // 风格来源（显示名）
   const GENRE_SOURCES = [
     ["spotifyTrack", "Spotify（单曲）"], ["spotifyArtist", "Spotify（艺人）"], ["everynoise", "EveryNoise（艺人）"],
@@ -721,6 +760,7 @@
       for (const m of r.aiTags.moods || []) moodSet.add(m);
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
+    r.sceneKeys = sceneKeysOf(r.scenes);
     recomputeGenres(r);
     r.moods = [...moodSet];
     r.camelot = camelotOf(r.f);
@@ -1193,7 +1233,7 @@
     }
     if (f.genresExclude.length && r.genres.some((x) => f.genresExclude.some((w) => x === w || x.includes(w)))) return false;
     if (f.moods.length && !f.moods.some((m) => r.moods.includes(m))) return false;
-    if (f.scenes.length && !f.scenes.some((m) => (r.scenes || []).includes(m))) return false;
+    if (f.scenes.length && !f.scenes.some((m) => (r.sceneKeys || []).includes(m))) return false;
     if (f.keys.length && !f.keys.includes(r.camelot)) return false;
     if (f.vocal !== "any" && r.vocal !== f.vocal) return false;
     const t = r.f?.tempo ?? null;
@@ -1224,7 +1264,7 @@
     for (const r of records) {
       for (const g of r.genres) genres.set(g, (genres.get(g) || 0) + 1);
       for (const m of r.moods) moods.set(m, (moods.get(m) || 0) + 1);
-      for (const sc of r.scenes || []) scenes.set(sc, (scenes.get(sc) || 0) + 1);
+      for (const sc of r.sceneKeys || []) scenes.set(sc, (scenes.get(sc) || 0) + 1);
       if (r.aiTags) tagged++;
       if (r.camelot) keys.set(r.camelot, (keys.get(r.camelot) || 0) + 1);
       if (r.f?.tempo) { bpmMin = Math.min(bpmMin, r.f.tempo); bpmMax = Math.max(bpmMax, r.f.tempo); withF++; }
@@ -1304,7 +1344,7 @@
       `用户需求：${query}`,
       `可选风格（出现次数）：${facets.genres.slice(0, 200).map(([g, n]) => `${g}(${n})`).join(", ")}`,
       `可选情绪/氛围：${facets.moods.map(([m]) => m).join(", ")}`,
-      facets.scenes.length ? `可选场景（AI 听歌标签，只有部分歌有）：${facets.scenes.slice(0, 150).map(([m]) => m).join(", ")}` : "",
+      facets.scenes.length ? `可选场景关键词（AI 听歌标签，只有部分歌有）：${facets.scenes.map(([m]) => m).join(", ")}` : "",
       `BPM 范围：${facets.bpm.join("-")}；年份范围：${facets.year.join("-")}`,
       `今天是 ${new Date().toISOString().slice(0, 10)}。`,
     ].join("\n");
@@ -1434,7 +1474,7 @@
     "你是资深 DJ 和音乐编辑，擅长用中文描述一首歌给人的感觉。",
     "根据提供的音频（或视频里的音乐）和歌曲信息，输出 JSON：",
     '{"moods":["3-6 个中文情绪/氛围词，如 忧郁、温暖、躁动、梦幻、性感、紧张、治愈、空灵、怀旧、亢奋"],',
-    '"scenes":["3-6 个中文场景，具体一点，如 深夜开车、凌晨四点的 after party、下雨天窗边、健身冲刺、日落海边、专注写代码、周末早午餐"],',
+    '"scenes":["3-6 个中文场景，具体一点，如 深夜开车、凌晨四点的 after party、下雨天窗边、健身冲刺、日落海边、专注写代码、周末早午餐；尽量写清时间、天气、地点或在做什么"],',
     '"vibe":"一句中文画面感描述，不超过 40 字",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
@@ -1859,6 +1899,8 @@
   .aif-nb-chip{background:#1ed760;color:#000;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap}
   .aif-nb-x{position:absolute;right:8px;top:8px;color:#888;font-size:16px;line-height:1;padding:2px}
   .aif-nb-x:hover{color:#000}
+  .aif-sgroup{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px}
+  .aif-sgname{flex:0 0 64px;color:#888;font-size:11px;padding-top:5px}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -2051,6 +2093,7 @@
       return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || y[1] - x[1];
     });
     const cov = fac.coverage;
+    const sceneCount = new Map(fac.scenes);
     // 来源勾选：只显示有数据的来源，并标出各自覆盖了多少首
     const srcCount = new Map();
     for (const r of a.records) for (const k of Object.keys(r.genreSrc || {})) srcCount.set(k, (srcCount.get(k) || 0) + 1);
@@ -2077,8 +2120,11 @@
         <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>
       </div>
       <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
-      <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">AI 听歌标签，已分析 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", Math.min(fac.scenes.length, 80), f.scenes.length) : ""}</div>
-        ${fac.scenes.length ? `<div class="aif-chips">${fac.scenes.slice(0, 80).map(([m, n]) => chip(m, n, f.scenes.includes(m) ? "inc" : "", "scene")).join("")}</div>` : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动分析」正常听歌。</p>`}
+      <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : ""}</div>
+        ${fac.scenes.length ? SCENE_GROUPS.map(([gname, keys]) => {
+          const present = keys.map(([k]) => [k, sceneCount.get(k)]).filter(([, n]) => n);
+          return present.length ? `<div class="aif-sgroup"><span class="aif-sgname">${gname}</span><div class="aif-chips">${present.map(([k, n]) => chip(k, n, f.scenes.includes(k) ? "inc" : "", "scene")).join("")}</div></div>` : "";
+        }).join("") : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动打标签」正常听歌。</p>`}
       </div>
       <div class="aif-sec"><label>BPM</label>
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
@@ -2175,7 +2221,7 @@
     body.querySelectorAll("[data-sel]").forEach((el) => {
       el.onclick = () => {
         const [kind, op] = el.dataset.sel.split(":");
-        const visible = kind === "genre" ? genreList.map(([g]) => g) : kind === "mood" ? moods.map(([m]) => m) : fac.scenes.slice(0, 80).map(([m]) => m);
+        const visible = kind === "genre" ? genreList.map(([g]) => g) : kind === "mood" ? moods.map(([m]) => m) : fac.scenes.map(([m]) => m);
         if (kind === "genre") {
           if (op === "all") { f.genres = [...new Set([...f.genres, ...visible])]; f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
           else { f.genres = f.genres.filter((g) => !visible.includes(g)); f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
