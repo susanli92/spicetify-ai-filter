@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.2.0
+// VERSION: 0.3.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.2.0";
+  const VERSION = "0.3.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -57,9 +57,16 @@
     recUseLastfm: true,
     recExcludeLiked: true,
     recApplyFilter: true,
+    // AI 听歌打标签
+    autoTagPlaying: true,       // 听歌时自动分析正在播放的歌
+    autoTagAfterSec: 15,        // 播放多少秒后才分析（跳过的歌不浪费额度）
+    geminiKey: "",              // 听音频用的 Gemini Key（AI 服务商选 Gemini 时可留空，直接用上面的 Key）
+    audioModel: "",             // 听音频用的模型，留空默认
+    youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
+    tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
   };
   const DEFAULT_MODELS = {
-    gemini: "gemini-2.5-flash",
+    gemini: "gemini-3.6-flash",
     anthropic: "claude-sonnet-5-5",
     openai: "deepseek-chat",
   };
@@ -631,6 +638,8 @@
       genresBy: {},
       genres: [],
       moods: [],
+      scenes: [],
+      aiTags: null,
       camelot: null,
       vocal: null,
     };
@@ -653,6 +662,11 @@
         tagSet.set(n, (tagSet.get(n) || 0) + 1);
       }
     }
+    if (r.aiTags) {
+      for (const g of r.aiTags.genres || []) { const n = normTag(g); if (n) tagSet.set(n, (tagSet.get(n) || 0) + 2); }
+      for (const m of r.aiTags.moods || []) moodSet.add(m);
+    }
+    r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
     r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
     r.moods = [...moodSet];
     r.camelot = camelotOf(r.f);
@@ -676,6 +690,8 @@
       r.genresBy = { ...(c.genresBy || {}) };
     }
     const save = (r) => pendingWrites.tracks.push([r.id, { meta: r.meta, f: r.f, genresBy: r.genresBy, ts: Date.now() }]);
+    const tagCache = await dbGetMany("tags", ids);
+    for (const [id, t] of tagCache) { const r = byId.get(id); if (r) r.aiTags = t; }
 
     // 1) 元数据（年份、ISRC、热度）
     const needMeta = tracks.filter((r) => !r.meta);
@@ -1002,7 +1018,7 @@
    * ------------------------------------------------------------------ */
   const emptyFilter = () => ({
     genres: [], genresExclude: [], genreMode: "any",
-    moods: [], keys: [],
+    moods: [], scenes: [], keys: [],
     bpm: [null, null], bpmHalfDouble: false,
     energy: [null, null], dance: [null, null], valence: [null, null], acoustic: [null, null],
     year: [null, null], popularity: [null, null],
@@ -1017,7 +1033,7 @@
     return true;
   };
   function isActive(f) {
-    return !!(f.genres.length || f.genresExclude.length || f.moods.length || f.keys.length || f.text || f.artists.length ||
+    return !!(f.genres.length || f.genresExclude.length || f.moods.length || f.scenes.length || f.keys.length || f.text || f.artists.length ||
       f.vocal !== "any" || f.aiPicked ||
       ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"].some((k) => f[k][0] != null || f[k][1] != null));
   }
@@ -1030,6 +1046,7 @@
     }
     if (f.genresExclude.length && r.genres.some((x) => f.genresExclude.some((w) => x === w || x.includes(w)))) return false;
     if (f.moods.length && !f.moods.some((m) => r.moods.includes(m))) return false;
+    if (f.scenes.length && !f.scenes.some((m) => (r.scenes || []).includes(m))) return false;
     if (f.keys.length && !f.keys.includes(r.camelot)) return false;
     if (f.vocal !== "any" && r.vocal !== f.vocal) return false;
     const t = r.f?.tempo ?? null;
@@ -1054,11 +1071,14 @@
     return true;
   }
   function facetsOf(records) {
-    const genres = new Map(), moods = new Map(), keys = new Map();
+    const genres = new Map(), moods = new Map(), keys = new Map(), scenes = new Map();
+    let tagged = 0;
     let bpmMin = Infinity, bpmMax = -Infinity, yMin = Infinity, yMax = -Infinity, withF = 0, withG = 0;
     for (const r of records) {
       for (const g of r.genres) genres.set(g, (genres.get(g) || 0) + 1);
       for (const m of r.moods) moods.set(m, (moods.get(m) || 0) + 1);
+      for (const sc of r.scenes || []) scenes.set(sc, (scenes.get(sc) || 0) + 1);
+      if (r.aiTags) tagged++;
       if (r.camelot) keys.set(r.camelot, (keys.get(r.camelot) || 0) + 1);
       if (r.f?.tempo) { bpmMin = Math.min(bpmMin, r.f.tempo); bpmMax = Math.max(bpmMax, r.f.tempo); withF++; }
       if (r.meta?.year) { yMin = Math.min(yMin, r.meta.year); yMax = Math.max(yMax, r.meta.year); }
@@ -1066,7 +1086,7 @@
     }
     const sort = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]);
     return {
-      genres: sort(genres), moods: sort(moods),
+      genres: sort(genres), moods: sort(moods), scenes: sort(scenes), tagged,
       keys: [...keys.entries()].sort((a, b) => parseInt(a[0]) - parseInt(b[0]) || a[0].localeCompare(b[0])),
       bpm: [isFinite(bpmMin) ? bpmMin : null, isFinite(bpmMax) ? bpmMax : null],
       year: [isFinite(yMin) ? yMin : null, isFinite(yMax) ? yMax : null],
@@ -1126,7 +1146,7 @@
     const system = [
       "你是音乐歌单筛选助手。把用户的自然语言需求转换成筛选条件 JSON。只能使用给出的可选值。",
       "输出格式（字段都可省略，省略表示不限）：",
-      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"keys":[...Camelot],"bpm":[min,max],"bpmHalfDouble":bool,',
+      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"scenes":[...],"keys":[...Camelot],"bpm":[min,max],"bpmHalfDouble":bool,',
       '"energy":[min,max],"dance":[min,max],"valence":[min,max],"acoustic":[min,max],"year":[min,max],"popularity":[min,max],"vocal":"any|instrumental|vocal","artists":[...],"text":"",',
       '"needPick":bool,"explain":"一句中文说明"}',
       "energy/dance/valence/acoustic/popularity 都是 0-100（acoustic=原声度，高=原声乐器多、电子少）；valence 高=开心，低=忧郁/暗。用 null 表示一端不限，如 [120,null]。",
@@ -1137,6 +1157,7 @@
       `用户需求：${query}`,
       `可选风格（出现次数）：${facets.genres.slice(0, 200).map(([g, n]) => `${g}(${n})`).join(", ")}`,
       `可选情绪/氛围：${facets.moods.map(([m]) => m).join(", ")}`,
+      facets.scenes.length ? `可选场景（AI 听歌标签，只有部分歌有）：${facets.scenes.slice(0, 150).map(([m]) => m).join(", ")}` : "",
       `可选调性（Camelot）：${facets.keys.map(([k]) => k).join(", ")}`,
       `BPM 范围：${facets.bpm.join("-")}；年份范围：${facets.year.join("-")}`,
       `今天是 ${new Date().toISOString().slice(0, 10)}。`,
@@ -1149,6 +1170,7 @@
     f.genresExclude = arr(out.genresExclude).map((s) => s.toLowerCase());
     f.genreMode = out.genreMode === "all" ? "all" : "any";
     f.moods = arr(out.moods);
+    f.scenes = arr(out.scenes);
     f.keys = arr(out.keys);
     for (const k of ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"]) f[k] = rng(out[k]);
     f.bpmHalfDouble = !!out.bpmHalfDouble;
@@ -1163,8 +1185,9 @@
     const line = (r, i) => [
       i, `${r.name} — ${r.artists.map((a) => a.name).join(", ")}`, r.genres.slice(0, 4).join("/"), r.moods.join("/"),
       r.f?.tempo ?? "", r.f?.energy ?? "", r.f?.valence ?? "", r.meta?.year ?? "", r.vocal === "instrumental" ? "纯音" : r.vocal === "vocal" ? "人声" : "",
+      [(r.scenes || []).join("/"), r.aiTags?.vibe || ""].filter(Boolean).join(" "),
     ].join("|");
-    const system = "你是 DJ 和音乐编辑。根据用户需求，从给出的歌曲里挑出符合的。每行格式：序号|歌名 — 艺人|风格|氛围|BPM|能量0-100|情绪值0-100(高=开心)|年份|人声。" +
+    const system = "你是 DJ 和音乐编辑。根据用户需求，从给出的歌曲里挑出符合的。每行格式：序号|歌名 — 艺人|风格|氛围|BPM|能量0-100|情绪值0-100(高=开心)|年份|人声|场景和描述（AI 听歌标签，可能为空）。" +
       '只输出 JSON：{"pick":[序号,...]}。可以结合你对这些歌和艺人的了解。宁缺毋滥。';
     const parts = chunk(records, 150);
     let n = 0;
@@ -1180,6 +1203,178 @@
       n++;
     }
     return picked;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * AI 听歌打标签：试听片段 → YouTube → 知识推测，生成情绪 / 场景 / 描述
+   * ------------------------------------------------------------------ */
+  const AUDIO_MODEL_DEFAULT = "gemini-3.6-flash";
+  const geminiAudioKey = () => (settings.geminiKey || (settings.aiProvider === "gemini" ? settings.aiKey : "")).trim();
+
+  async function fetchTrackInfo(trackId) {
+    const hex = base62ToHex(trackId);
+    if (!hex) return null;
+    const b = await spFetchJson(`https://spclient.wg.spotify.com/metadata/4/track/${hex}?market=from_token&alt=json`);
+    if (!b) return null;
+    const prev = Array.isArray(b.preview) ? b.preview.find((p) => p.file_id) : null;
+    return {
+      name: b.name || "",
+      artists: (b.artist || []).map((a) => a.name).filter(Boolean),
+      album: b.album?.name || "",
+      durationMs: b.duration || 0,
+      year: b.album?.date?.year || null,
+      previewUrl: prev ? `https://p.scdn.co/mp3-preview/${prev.file_id}` : null,
+    };
+  }
+  async function previewFromEmbed(trackId) {
+    try {
+      const res = await fetch(viaCorsProxy(`https://open.spotify.com/embed/track/${trackId}`));
+      if (!res.ok) return null;
+      const html = await res.text();
+      const m = html.match(/"audioPreview"\s*:\s*\{\s*"url"\s*:\s*"([^"]+)"/) || html.match(/https:\/\/p\.scdn\.co\/mp3-preview\/[A-Za-z0-9]+[^"'\\\s]*/);
+      return m ? (m[1] || m[0]).replace(/\\u002F/g, "/") : null;
+    } catch (_) { return null; }
+  }
+  async function fetchAudioBase64(url) {
+    let res = null;
+    try { res = await fetch(url); } catch (_) {}
+    if (!res || !res.ok) { try { res = await fetch(viaCorsProxy(url)); } catch (_) { return null; } }
+    if (!res || !res.ok) return null;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length < 5000) return null;
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  const isoDurSec = (iso) => {
+    const m = String(iso || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+    return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
+  };
+  async function youtubeFind(artist, title, durationMs) {
+    const key = settings.youtubeKey.trim();
+    if (!key) return null;
+    try {
+      const q = new URLSearchParams({ part: "snippet", type: "video", maxResults: "6", q: `${artist} - ${title}`, key });
+      const sr = await fetchJson(`https://www.googleapis.com/youtube/v3/search?${q}`, {}, 12000);
+      const ids = (sr.items || []).map((i) => i.id?.videoId).filter(Boolean);
+      if (!ids.length) return null;
+      const vr = await fetchJson(`https://www.googleapis.com/youtube/v3/videos?${new URLSearchParams({ part: "contentDetails,status", id: ids.join(","), key })}`, {}, 12000);
+      const want = durationMs / 1000;
+      const cands = (vr.items || [])
+        .filter((v) => v.status?.embeddable !== false && v.status?.privacyStatus === "public")
+        .map((v) => ({ id: v.id, d: isoDurSec(v.contentDetails?.duration) }))
+        .filter((v) => v.d > 60 && v.d < 1200);
+      if (!cands.length) return null;
+      cands.sort((a, b) => Math.abs(a.d - want) - Math.abs(b.d - want));
+      return { url: `https://www.youtube.com/watch?v=${cands[0].id}`, durationSec: cands[0].d };
+    } catch (e) { WARN("YouTube 搜索失败", e); return null; }
+  }
+
+  const TAG_SYSTEM = [
+    "你是资深 DJ 和音乐编辑，擅长用中文描述一首歌给人的感觉。",
+    "根据提供的音频（或视频里的音乐）和歌曲信息，输出 JSON：",
+    '{"moods":["3-6 个中文情绪/氛围词，如 忧郁、温暖、躁动、梦幻、性感、紧张、治愈、空灵、怀旧、亢奋"],',
+    '"scenes":["3-6 个中文场景，具体一点，如 深夜开车、凌晨四点的 after party、下雨天窗边、健身冲刺、日落海边、专注写代码、周末早午餐"],',
+    '"vibe":"一句中文画面感描述，不超过 40 字",',
+    '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
+    '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
+    "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。只输出 JSON。",
+  ].join("\n");
+
+  async function geminiGenerate(parts, extraConfig = {}) {
+    const key = geminiAudioKey();
+    if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
+    const model = (settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
+    const j = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: TAG_SYSTEM }] },
+        contents: [{ role: "user", parts }],
+        generationConfig: { responseMimeType: "application/json", ...extraConfig },
+      }),
+    }, 180000);
+    return parseJsonLoose((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join(""));
+  }
+
+  function cleanTags(o, src) {
+    const arr = (x, n) => (Array.isArray(x) ? x.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim()).slice(0, n) : []);
+    return {
+      moods: arr(o.moods, 6), scenes: arr(o.scenes, 6), genres: arr(o.genres, 3).map((g) => g.toLowerCase()),
+      instruments: arr(o.instruments, 6), vibe: typeof o.vibe === "string" ? o.vibe.slice(0, 80) : "",
+      vocal: typeof o.vocal === "string" ? o.vocal : "", energy: Number.isFinite(+o.energy) ? Math.round(+o.energy) : null,
+      src, ts: Date.now(),
+    };
+  }
+  const TAG_SRC_LABEL = { preview: "听了 30 秒试听", youtube: "听了 YouTube 音频", guess: "按歌名和数据推测（没听到音频）" };
+
+  // 给一首歌打标签。返回 tags；会写缓存并更新已分析的歌单
+  const tagInflight = new Map();
+  async function tagTrack(uri, { force = false, onStep = () => {} } = {}) {
+    if (!isTrackUri(uri)) throw new Error("只能分析 Spotify 歌曲");
+    const id = idOf(uri);
+    if (!force) {
+      const c = (await dbGetMany("tags", [id])).get(id);
+      if (c) return c;
+    }
+    if (tagInflight.has(uri)) return tagInflight.get(uri);
+    const p = (async () => {
+      const info = (await fetchTrackInfo(id)) || {};
+      const rec = findRecord(uri);
+      const f = rec?.f || (await fetchSpotifyFeatures(id));
+      const ctx = [
+        `歌曲：${info.name || rec?.name || ""} — ${(info.artists || rec?.artists?.map((a) => a.name) || []).join(", ")}`,
+        info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
+        f?.tempo ? `BPM ${f.tempo}，能量 ${f.energy}，情绪值 ${f.valence}，舞动性 ${f.dance}，原声度 ${f.acoustic}${camelotOf(f) ? `，调性 ${camelotOf(f)}` : ""}` : "",
+        rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
+      ].filter(Boolean).join("\n");
+      let tags = null;
+
+      onStep("找 30 秒试听片段…");
+      const purl = info.previewUrl || (await previewFromEmbed(id));
+      const b64 = purl ? await fetchAudioBase64(purl) : null;
+      if (b64) {
+        onStep("AI 正在听试听片段…");
+        tags = cleanTags(await geminiGenerate([{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text: ctx }]), "preview");
+      }
+      if (!tags && settings.youtubeKey) {
+        onStep("没有试听片段，去 YouTube 找…");
+        const yt = await youtubeFind(info.artists?.[0] || rec?.artists?.[0]?.name || "", info.name || rec?.name || "", info.durationMs || rec?.durationMs || 0);
+        if (yt) {
+          onStep("AI 正在听 YouTube 上的这首歌…");
+          const start = Math.min(30, Math.floor(yt.durationSec / 4));
+          tags = cleanTags(await geminiGenerate([
+            { file_data: { file_uri: yt.url }, video_metadata: { start_offset: `${start}s`, end_offset: `${Math.min(yt.durationSec, start + 90)}s` } },
+            { text: ctx + "\n（这是 YouTube 上的视频，只根据其中的音乐判断，忽略画面）" },
+          ], { mediaResolution: "MEDIA_RESOLUTION_LOW" }), "youtube");
+          tags.youtube = yt.url;
+        }
+      }
+      if (!tags && settings.tagKnowledgeFallback) {
+        onStep("拿不到音频，按歌曲信息推测…");
+        tags = cleanTags(await geminiGenerate([{ text: ctx + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）" }]), "guess");
+      }
+      if (!tags) throw new Error("没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
+      await dbSetMany("tags", [[id, tags]]);
+      applyTagsToAnalyses(uri, tags);
+      return tags;
+    })();
+    tagInflight.set(uri, p);
+    try { return await p; } finally { tagInflight.delete(uri); }
+  }
+  function findRecord(uri) {
+    for (const a of analyses.values()) {
+      const r = a.records.find((x) => x.uri === uri);
+      if (r) return r;
+    }
+    return null;
+  }
+  function applyTagsToAnalyses(uri, tags) {
+    for (const a of analyses.values()) {
+      let hit = false;
+      for (const r of a.records) if (r.uri === uri) { r.aiTags = tags; finalizeRecord(r); hit = true; }
+      if (hit) a.facets = facetsOf(a.records);
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -1321,6 +1516,8 @@
   .aif-range input[type=range]::-webkit-slider-runnable-track{background:transparent;height:26px}
   .aif-range input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:16px;height:16px;border-radius:50%;background:#fff;border:0;margin-top:5px;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.5)}
   .aif-range input[type=range]:active::-webkit-slider-thumb{cursor:grabbing;transform:scale(1.15)}
+  .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
+  .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
   `;
   const styleEl = document.createElement("style");
@@ -1389,7 +1586,7 @@
     panel.innerHTML = `
       <div class="aif-head"><h3>✨ AI 歌单筛选</h3><button class="aif-x" data-a="close">×</button></div>
       <div class="aif-tabs">
-        ${[["filter", "筛选"], ["ai", "AI 筛选"], ["rec", "推荐新歌"], ["set", "设置"]]
+        ${[["filter", "筛选"], ["ai", "AI 筛选"], ["tag", "听歌标签"], ["rec", "推荐"], ["set", "设置"]]
           .map(([k, t]) => `<button class="aif-tab ${panelTab === k ? "on" : ""}" data-tab="${k}">${t}</button>`).join("")}
       </div>
       <div class="aif-body"></div>
@@ -1399,6 +1596,7 @@
     const body = panel.querySelector(".aif-body");
     const foot = panel.querySelector(".aif-foot");
     if (panelTab === "set") return renderSettings(body, foot);
+    if (panelTab === "tag") return renderTag(body, foot, uri, uri ? analyses.get(uri) : null);
     if (!uri) { body.innerHTML = `<p class="aif-note">请先打开一个歌单。</p>`; return; }
     const a = analyses.get(uri);
     if (job) { renderProgress(body, foot); return; }
@@ -1502,6 +1700,9 @@
         <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>
       </div>
       <div class="aif-sec"><label>氛围 / 情绪</label><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
+      <div class="aif-sec"><label>场景 <span class="aif-note">AI 听歌标签，已分析 ${fac.tagged}/${a.records.length} 首</span></label>
+        ${fac.scenes.length ? `<div class="aif-chips">${fac.scenes.slice(0, 80).map(([m, n]) => chip(m, n, f.scenes.includes(m) ? "inc" : "", "scene")).join("")}</div>` : `<p class="aif-note">还没有场景标签。去「听歌标签」页给歌打标签，或者开着「听歌时自动分析」正常听歌。</p>`}
+      </div>
       <div class="aif-sec"><label>BPM</label>
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
           .map(([t, lo, hi]) => `<button class="aif-chip ${f.bpm[0] === lo && f.bpm[1] === hi ? "inc" : ""}" data-k="bpmp" data-lo="${lo ?? ""}" data-hi="${hi ?? ""}">${t}</button>`).join("")}</div>
@@ -1545,6 +1746,7 @@
           if (f.genres.includes(v)) f.genres = f.genres.filter((x) => x !== v);
           else { f.genres.push(v); f.genresExclude = f.genresExclude.filter((x) => x !== v); }
         } else if (k === "mood") f.moods = f.moods.includes(v) ? f.moods.filter((x) => x !== v) : [...f.moods, v];
+        else if (k === "scene") f.scenes = f.scenes.includes(v) ? f.scenes.filter((x) => x !== v) : [...f.scenes, v];
         else if (k === "key") f.keys = f.keys.includes(v) ? f.keys.filter((x) => x !== v) : [...f.keys, v];
         else if (k === "bpmp") {
           const lo = el.dataset.lo === "" ? null : Number(el.dataset.lo), hi = el.dataset.hi === "" ? null : Number(el.dataset.hi);
@@ -1664,6 +1866,156 @@
     };
   }
 
+  /* ---------- 听歌标签页 ---------- */
+  const nowTag = { uri: null, tags: null, status: "", error: "" };
+  let tagJob = null; // { cancelled, done, total }
+
+  function tagCard(tags) {
+    if (!tags) return "";
+    const chips = (arr, cls = "") => (arr || []).map((t) => `<span class="aif-chip ${cls}">${esc(t)}</span>`).join("");
+    return `
+      ${tags.vibe ? `<p class="aif-vibe">“${esc(tags.vibe)}”</p>` : ""}
+      ${tags.moods?.length ? `<div class="aif-lbl">情绪</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.moods, "inc")}</div>` : ""}
+      ${tags.scenes?.length ? `<div class="aif-lbl">场景</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.scenes, "inc")}</div>` : ""}
+      ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
+      ${tags.instruments?.length ? `<div class="aif-lbl">音色 / 乐器</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.instruments)}</div>` : ""}
+      <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || ""].filter(Boolean).join(" · "))}
+        ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}</p>`;
+  }
+
+  async function refreshNowTag() {
+    const item = Spicetify.Player?.data?.item;
+    const uri = item?.uri;
+    if (!isTrackUri(uri)) { Object.assign(nowTag, { uri: null, tags: null, status: "", error: "" }); return; }
+    if (nowTag.uri !== uri) {
+      Object.assign(nowTag, { uri, tags: null, status: "", error: "" });
+      nowTag.tags = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri)) || null;
+    }
+  }
+  async function runNowTag(force) {
+    await refreshNowTag();
+    if (!nowTag.uri || nowTag.status === "busy") return;
+    const uri = nowTag.uri;
+    nowTag.status = "busy"; nowTag.error = "";
+    rerenderTagTab();
+    try {
+      const t = await tagTrack(uri, { force, onStep: (m) => { if (nowTag.uri === uri) { nowTag.step = m; rerenderTagTab(); } } });
+      if (nowTag.uri === uri) nowTag.tags = t;
+      return t;
+    } catch (e) {
+      if (nowTag.uri === uri) nowTag.error = e.message;
+      throw e;
+    } finally {
+      if (nowTag.uri === uri) nowTag.status = "";
+      rerenderTagTab();
+    }
+  }
+  function rerenderTagTab() { if (panel.isConnected && panelTab === "tag") renderPanel(); }
+
+  function renderTag(body, foot, uri, a) {
+    const hasKey = !!geminiAudioKey();
+    const item = Spicetify.Player?.data?.item;
+    const meta = item?.metadata || {};
+    const playingName = item?.name || meta.title || "";
+    const playingArtist = (item?.artists || []).map((x) => x.name).join(", ") || meta.artist_name || "";
+    const img = item?.images?.[0]?.url || meta.image_url || "";
+    if (item?.uri !== nowTag.uri) refreshNowTag().then(rerenderTagTab);
+    const untagged = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records).filter((r) => !r.aiTags) : [];
+    body.innerHTML = `
+      ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要 Gemini Key（Google AI Studio 可免费申请），请先在「设置 → 听歌打标签」里填写。</p>`}
+      <div class="aif-sec"><span class="aif-lbl">正在播放</span>
+        ${isTrackUri(item?.uri) ? `<div class="aif-track" style="border:0">
+          ${img ? `<img src="${esc(img.replace("spotify:image:", "https://i.scdn.co/image/"))}">` : "<img>"}
+          <div class="t"><div>${esc(playingName)}</div><div class="s">${esc(playingArtist)}</div></div></div>` : `<p class="aif-note">现在没有在播放歌曲。</p>`}
+        ${nowTag.status === "busy" ? `<p class="aif-note">⏳ ${esc(nowTag.step || "分析中…")}</p>` : ""}
+        ${nowTag.error ? `<p class="aif-warn">分析失败：${esc(nowTag.error)}</p>` : ""}
+        ${tagCard(nowTag.uri === item?.uri ? nowTag.tags : null)}
+      </div>
+      <div class="aif-sec"><span class="aif-lbl">批量打标签</span>
+        ${a ? `<p class="aif-note">${isActive(curFilter()) ? "当前筛选结果" : "整个歌单"}里还有 <b>${untagged.length}</b> 首没有 AI 标签。
+          每首大约用 1 次 Gemini 请求（30 秒试听约 1 千 token），免费额度有每分钟次数限制，所以会一首一首慢慢来。</p>
+          ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}`
+          : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
+      </div>
+      <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>`;
+    foot.innerHTML = `
+      <button class="aif-go" data-a="now" ${!hasKey || !isTrackUri(item?.uri) || nowTag.status === "busy" ? "disabled" : ""}>${nowTag.tags && nowTag.uri === item?.uri ? "重新分析这首" : "分析这首"}</button>
+      ${a ? (tagJob ? `<button class="aif-ghost" data-a="stop">停止批量</button>` : `<button class="aif-ghost" data-a="batch" ${!hasKey || !untagged.length ? "disabled" : ""}>批量打标签（${untagged.length}）</button>`) : ""}`;
+    body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
+    foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
+    foot.querySelector('[data-a="stop"]')?.addEventListener("click", () => { if (tagJob) tagJob.cancelled = true; });
+    foot.querySelector('[data-a="batch"]')?.addEventListener("click", () => runBatchTag(uri, untagged));
+  }
+
+  async function runBatchTag(uri, list) {
+    if (tagJob) return;
+    tagJob = { cancelled: false, done: 0, total: list.length, msg: "" };
+    const job = tagJob;
+    rerenderTagTab();
+    let fails = 0;
+    for (const r of list) {
+      if (job.cancelled) break;
+      job.msg = `${r.name}`;
+      rerenderTagTab();
+      try { await tagTrack(r.uri); fails = 0; }
+      catch (e) {
+        WARN("打标签失败", r.name, e);
+        if (e.status === 429) { job.msg = "触发频率限制，等 60 秒…"; rerenderTagTab(); await sleep(60000); }
+        if (e.status === 400 || e.status === 401 || e.status === 403 || ++fails >= 5) { notify("批量打标签停止：" + e.message, true); break; }
+      }
+      job.done++;
+      await sleep(1500);
+    }
+    tagJob = null;
+    if (viewFilters.has(uri)) applyCurrent(uri);
+    notify(`批量打标签结束：${job.done}/${job.total}`);
+    if (panel.isConnected) renderPanel();
+  }
+
+  // 听歌时自动分析
+  let autoTimer = null;
+  function onSongChange() {
+    clearTimeout(autoTimer);
+    refreshNowTag().then(rerenderTagTab);
+    if (!settings.autoTagPlaying || !geminiAudioKey()) return;
+    const uri = Spicetify.Player?.data?.item?.uri;
+    if (!isTrackUri(uri)) return;
+    autoTimer = setTimeout(async () => {
+      if (Spicetify.Player?.data?.item?.uri !== uri) return;
+      const cached = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri));
+      if (cached) return;
+      try {
+        const t = await runNowTag(false);
+        if (t) notify(`🏷 ${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
+      } catch (e) { WARN("自动打标签失败", e); }
+    }, Math.max(3, settings.autoTagAfterSec) * 1000);
+  }
+  try { Spicetify.Player.addEventListener("songchange", onSongChange); } catch (_) {}
+
+  // 右键菜单：AI 分析标签
+  try {
+    if (Spicetify.ContextMenu?.Item) {
+      new Spicetify.ContextMenu.Item(
+        "AI 听歌打标签",
+        async (uris) => {
+          const list = uris.filter(isTrackUri);
+          notify(`开始分析 ${list.length} 首…`);
+          let ok = 0;
+          for (const u of list) {
+            try {
+              const t = await tagTrack(u, { force: list.length === 1 });
+              ok++;
+              if (list.length === 1) notify(`🏷 ${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
+            } catch (e) { notify("分析失败：" + e.message, true); if (e.status && e.status !== 429) break; }
+          }
+          if (list.length > 1) notify(`分析完成 ${ok}/${list.length} 首`);
+          rerenderTagTab();
+        },
+        (uris) => uris.length > 0 && uris.every(isTrackUri),
+      ).register();
+    }
+  } catch (e) { WARN("右键菜单注册失败", e); }
+
   function renderRec(body, foot, uri, a) {
     const f = curFilter();
     const filtered = isActive(f) ? a.records.filter((r) => matches(r, f)) : a.records;
@@ -1765,6 +2117,15 @@
         ${settings.aiProvider === "openai" ? `<input class="aif-in w" data-k="aiBaseUrl" placeholder="接口地址，如 https://api.deepseek.com/v1" value="${esc(settings.aiBaseUrl)}">` : ""}
         <p class="aif-note">Key 只保存在你这台电脑的 Spotify 里，直接发给你选的 AI 服务商，不经过任何中转。</p>
       </div>
+      <div class="aif-sec"><span class="aif-lbl">听歌打标签（需要 Gemini，因为要直接听音频）</span>
+        <input class="aif-in w" data-k="geminiKey" type="password" placeholder="Gemini API Key（aistudio.google.com 免费申请；上面 AI 选了 Gemini 可留空）" value="${esc(settings.geminiKey)}" style="margin-bottom:6px">
+        <input class="aif-in w" data-k="audioModel" placeholder="听歌用的模型（留空默认 ${AUDIO_MODEL_DEFAULT}）" value="${esc(settings.audioModel)}" style="margin-bottom:6px">
+        <input class="aif-in w" data-k="youtubeKey" type="password" placeholder="YouTube Data API Key（可选：没有试听片段时去 YouTube 找）" value="${esc(settings.youtubeKey)}" style="margin-bottom:6px">
+        <div class="aif-row">播放超过 <input class="aif-in" type="number" data-n="autoTagAfterSec" value="${settings.autoTagAfterSec}"> 秒才自动分析</div>
+        <label class="aif-chk"><input type="checkbox" data-s="autoTagPlaying" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析正在播放的歌</label>
+        <label class="aif-chk"><input type="checkbox" data-s="tagKnowledgeFallback" ${settings.tagKnowledgeFallback ? "checked" : ""}>拿不到音频时按歌名和数据推测（会标明「推测」）</label>
+        <p class="aif-note">顺序：Spotify 30 秒试听 → YouTube（Gemini 直接读公开视频，不下载）→ 推测。标签以情绪和场景为主，会出现在「筛选」页，也能被 AI 筛选用到。</p>
+      </div>
       <div class="aif-sec"><span class="aif-lbl">推荐</span>
         <div class="aif-row">种子数 <input class="aif-in" type="number" data-n="recSeedCount" value="${settings.recSeedCount}">
           每个种子取 <input class="aif-in" type="number" data-n="recPerSeed" value="${settings.recPerSeed}"> 首</div>
@@ -1782,6 +2143,6 @@
   }
 
   // 方便调试：在 DevTools 里用 window.AIFilter 查看
-  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter };
+  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack };
   LOG(`v${VERSION} 已加载`);
 })();
