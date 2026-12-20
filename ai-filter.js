@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.3.2
+// VERSION: 0.4.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.3.2";
+  const VERSION = "0.4.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -65,6 +65,11 @@
     youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
     tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
     genreSources: null,         // 风格列表只用哪些来源（null = 全部）
+    // 豆包（火山方舟）音乐制作分析
+    doubaoKey: "",
+    doubaoModel: "",
+    doubaoBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    doubaoViaProxy: false,      // 浏览器直连被拦时，经 Spicetify CORS 代理转发（Key 会经过代理服务器）
   };
   const DEFAULT_MODELS = {
     gemini: "gemini-3.6-flash",
@@ -1475,6 +1480,124 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * 豆包：从音乐制作角度分析正在听的歌
+   * ------------------------------------------------------------------ */
+  const DOUBAO_MODEL_DEFAULT = "doubao-seed-2-1-lite-260915";
+  const PROD_SYSTEM = [
+    "你是一位资深电子音乐制作人和混音师，熟悉 Ableton / Logic / FL Studio 和各种合成器。",
+    "请从音乐制作角度分析这首歌（你听到的是 30 秒左右的片段，结合给出的歌曲数据），用中文、Markdown 输出，结构如下：",
+    "### 一句话总结（风格定位 + 最有辨识度的制作手法）",
+    "### 节奏与律动（BPM、拍型、底鼓/军鼓/镲片的写法和音色、swing、打击乐层次）",
+    "### 低频（贝斯线写法、音色类型、和底鼓的关系，如 sidechain）",
+    "### 和声与旋律（调性、和弦进行或和声色彩、主旋律/hook 的特点）",
+    "### 音色与声音设计（主要合成器/采样，可能的合成方式、效果器链）",
+    "### 编曲结构（这段大概处在哪个段落，能量怎么推进，常见的 build/drop 手法）",
+    "### 混音特点（空间、宽度、动态、响度、亮度）",
+    "### 想做出类似的歌（3-5 条可操作的建议，包括可以去 Splice 搜的关键词，用英文给出）",
+    "听不清或不确定的地方要说明是推测，不要编造具体插件预设名。",
+  ].join("\n");
+
+  function doubaoUrl(path) {
+    const base = (settings.doubaoBaseUrl || "https://ark.cn-beijing.volces.com/api/v3").replace(/\/+$/, "");
+    const url = `${base}${path}`;
+    return settings.doubaoViaProxy ? viaCorsProxy(url) : url;
+  }
+  async function doubaoAnalyze(ctxText, audioB64) {
+    const key = settings.doubaoKey.trim();
+    if (!key) throw new Error("请先在「设置」里填写豆包（火山方舟）API Key");
+    const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
+    const headers = { "content-type": "application/json", Authorization: `Bearer ${key}` };
+    const dataUrl = audioB64 ? `data:audio/mpeg;base64,${audioB64}` : null;
+    const call = async (fn) => {
+      try { return await fn(); }
+      catch (e) {
+        if (e instanceof TypeError || e.name === "TypeError") {
+          const err = new Error(settings.doubaoViaProxy ? "连不上豆包接口" : "浏览器直连豆包被拦截（跨域限制）。可以在「设置」里打开「经代理转发」再试");
+          err.cors = true;
+          throw err;
+        }
+        throw e;
+      }
+    };
+    // 先用 Responses API（官方文档里 Base64 音频的写法）
+    try {
+      const content = [];
+      if (dataUrl) content.push({ type: "input_audio", audio_url: dataUrl });
+      content.push({ type: "input_text", text: ctxText });
+      const j = await call(() => fetchJson(doubaoUrl("/responses"), {
+        method: "POST", headers,
+        body: JSON.stringify({ model, instructions: PROD_SYSTEM, input: [{ role: "user", content }] }),
+      }, 180000));
+      const text = j.output_text || (j.output || []).flatMap((o) => o.content || []).filter((c) => c.type === "output_text" || c.text).map((c) => c.text).join("\n");
+      if (text) return text;
+    } catch (e) {
+      if (e.cors || e.status === 401 || e.status === 403) throw e;
+      WARN("豆包 Responses API 失败，改用 Chat API", e);
+    }
+    // 再用 Chat Completions
+    const content = [];
+    if (dataUrl) content.push({ type: "input_audio", input_audio: { url: dataUrl, format: "mp3" } });
+    content.push({ type: "text", text: ctxText });
+    const j = await call(() => fetchJson(doubaoUrl("/chat/completions"), {
+      method: "POST", headers,
+      body: JSON.stringify({ model, messages: [{ role: "system", content: PROD_SYSTEM }, { role: "user", content }] }),
+    }, 180000));
+    return j.choices?.[0]?.message?.content || "";
+  }
+
+  const prodInflight = new Map();
+  async function produceAnalysis(uri, { force = false, onStep = () => {} } = {}) {
+    const id = idOf(uri);
+    const key = `prod:${id}`;
+    if (!force) {
+      const c = (await dbGetMany("tags", [key])).get(key);
+      if (c) return c;
+    }
+    if (prodInflight.has(uri)) return prodInflight.get(uri);
+    const p = (async () => {
+      onStep("读取歌曲信息…");
+      const info = (await fetchTrackInfo(id)) || {};
+      const rec = findRecord(uri);
+      const f = rec?.f || (await fetchSpotifyFeatures(id));
+      const tags = rec?.aiTags || (await dbGetMany("tags", [id])).get(id);
+      const ctx = [
+        `歌曲：${info.name || rec?.name || ""} — ${(info.artists || []).join(", ") || rec?.artists?.map((a) => a.name).join(", ") || ""}`,
+        info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
+        f?.tempo ? `Spotify 音频数据：BPM ${f.tempo}，调性 ${f.key >= 0 ? PITCH[f.key] + (f.mode === 1 ? " 大调" : " 小调") : "未知"}${camelotOf(f) ? `（Camelot ${camelotOf(f)}）` : ""}，能量 ${f.energy}，舞动性 ${f.dance}，情绪值 ${f.valence}，原声度 ${f.acoustic}，纯音乐度 ${f.instr}` : "",
+        rec?.genres?.length ? `风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
+        tags?.vibe ? `听感标签：${tags.vibe}；${[...(tags.moods || []), ...(tags.scenes || [])].join("、")}` : "",
+      ].filter(Boolean).join("\n");
+      onStep("找 30 秒试听片段…");
+      const purl = info.previewUrl || (await previewFromEmbed(id));
+      const b64 = purl ? await fetchAudioBase64(purl) : null;
+      onStep(b64 ? "豆包正在听歌并分析…" : "没有试听片段，豆包按歌曲数据分析…");
+      const text = await doubaoAnalyze(b64 ? ctx : ctx + "\n（这次没有音频，请根据你对这首歌/艺人的了解和以上数据分析，并说明是推测）", b64);
+      if (!text) throw new Error("豆包没有返回内容");
+      const out = { text, heard: !!b64, model: (settings.doubaoModel || DOUBAO_MODEL_DEFAULT), ts: Date.now() };
+      await dbSetMany("tags", [[key, out]]);
+      return out;
+    })();
+    prodInflight.set(uri, p);
+    try { return await p; } finally { prodInflight.delete(uri); }
+  }
+  // 极简 Markdown 渲染（标题、粗体、列表、行内代码）
+  function mdToHtml(md) {
+    const lines = esc(md).split(/\r?\n/);
+    let html = "", inList = false;
+    for (const raw of lines) {
+      const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+      const li = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+      if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${li[1]}</li>`; continue; }
+      if (inList) { html += "</ul>"; inList = false; }
+      const h = line.match(/^#{1,6}\s+(.*)$/);
+      if (h) html += `<h4>${h[1]}</h4>`;
+      else if (line.trim()) html += `<p>${line}</p>`;
+    }
+    if (inList) html += "</ul>";
+    return html;
+  }
+
+  /* ------------------------------------------------------------------ *
    * 推荐：根据歌单 / 筛选结果 / 正在播放 找没听过的新歌
    * ------------------------------------------------------------------ */
   async function spotifyRadio(seedUri) {
@@ -1616,6 +1739,11 @@
   .aif-srcrow{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:8px}
   .aif-srcchip{font-size:11px;padding:3px 8px}
   .aif-chip:not(.inc).aif-srcchip{opacity:.55}
+  .aif-md{background:#121212;border-radius:8px;padding:8px 12px;margin-top:8px;line-height:1.6;font-size:12.5px}
+  .aif-md h4{margin:10px 0 4px;font-size:13px;color:#1ed760}
+  .aif-md p{margin:4px 0}
+  .aif-md ul{margin:4px 0;padding-left:18px}
+  .aif-md code{background:#2a2a2a;padding:0 4px;border-radius:3px}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -1686,7 +1814,7 @@
     panel.innerHTML = `
       <div class="aif-head"><h3>✨ AI 歌单筛选</h3><button class="aif-x" data-a="close">×</button></div>
       <div class="aif-tabs">
-        ${[["filter", "筛选"], ["ai", "AI 筛选"], ["tag", "听歌标签"], ["rec", "推荐"], ["set", "设置"]]
+        ${[["filter", "筛选"], ["ai", "AI 筛选"], ["tag", "正在听"], ["rec", "推荐"], ["set", "设置"]]
           .map(([k, t]) => `<button class="aif-tab ${panelTab === k ? "on" : ""}" data-tab="${k}">${t}</button>`).join("")}
       </div>
       <div class="aif-body"></div>
@@ -1830,7 +1958,7 @@
       </div>
       <div class="aif-sec"><label>氛围 / 情绪</label><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
       <div class="aif-sec"><label>场景 <span class="aif-note">AI 听歌标签，已分析 ${fac.tagged}/${a.records.length} 首</span></label>
-        ${fac.scenes.length ? `<div class="aif-chips">${fac.scenes.slice(0, 80).map(([m, n]) => chip(m, n, f.scenes.includes(m) ? "inc" : "", "scene")).join("")}</div>` : `<p class="aif-note">还没有场景标签。去「听歌标签」页给歌打标签，或者开着「听歌时自动分析」正常听歌。</p>`}
+        ${fac.scenes.length ? `<div class="aif-chips">${fac.scenes.slice(0, 80).map(([m, n]) => chip(m, n, f.scenes.includes(m) ? "inc" : "", "scene")).join("")}</div>` : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动分析」正常听歌。</p>`}
       </div>
       <div class="aif-sec"><label>BPM</label>
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
@@ -2015,6 +2143,7 @@
 
   /* ---------- 听歌标签页 ---------- */
   const nowTag = { uri: null, tags: null, status: "", error: "" };
+  const prodState = { uri: null, busy: false, step: "", error: "", result: null };
   let tagJob = null; // { cancelled, done, total }
 
   function tagCard(tags) {
@@ -2084,12 +2213,46 @@
           ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
-      <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>`;
+      <div class="aif-sec"><span class="aif-lbl">🎛 豆包 · 音乐制作分析</span>
+        ${settings.doubaoKey ? "" : `<p class="aif-note">在「设置 → 豆包」里填火山方舟 API Key 后可用。</p>`}
+        ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!settings.doubaoKey || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的制作"}</button>` : ""}
+        ${prodState.uri === item?.uri && prodState.busy ? `<p class="aif-note">⏳ ${esc(prodState.step || "分析中…")}</p>` : ""}
+        ${prodState.uri === item?.uri && prodState.error ? `<p class="aif-warn">${esc(prodState.error)}</p>` : ""}
+        ${prodState.uri === item?.uri && prodState.result ? `<div class="aif-md">${mdToHtml(prodState.result.text)}</div>
+          <p class="aif-note">${prodState.result.heard ? "豆包听了 30 秒试听片段" : "没有音频，豆包按歌曲数据推测"} · ${esc(prodState.result.model)}
+          <button class="aif-ghost" data-a="copyprod" style="padding:2px 10px;font-size:11px;margin-left:6px">复制</button></p>` : ""}
+      </div>
+      <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>`;
+    if (isTrackUri(item?.uri) && prodState.uri !== item.uri && !prodState.busy) {
+      prodState.uri = item.uri; prodState.result = null; prodState.error = "";
+      dbGetMany("tags", [`prod:${idOf(item.uri)}`]).then((m) => {
+        const c = m.get(`prod:${idOf(item.uri)}`);
+        if (c && prodState.uri === item.uri) { prodState.result = c; rerenderTagTab(); }
+      });
+    }
     foot.innerHTML = `
       <button class="aif-go" data-a="now" ${!hasKey || !isTrackUri(item?.uri) || nowTag.status === "busy" ? "disabled" : ""}>${nowTag.tags && nowTag.uri === item?.uri ? "重新分析这首" : "分析这首"}</button>
       ${a ? (tagJob ? `<button class="aif-ghost" data-a="stop">停止批量</button>` : `<button class="aif-ghost" data-a="batch" ${!hasKey || !untagged.length ? "disabled" : ""}>批量打标签（${untagged.length}）</button>`) : ""}`;
     body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
     foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
+    body.querySelector('[data-a="prod"]')?.addEventListener("click", async () => {
+      const u = item.uri;
+      Object.assign(prodState, { uri: u, busy: true, error: "", step: "" });
+      rerenderTagTab();
+      try {
+        prodState.result = await produceAnalysis(u, { force: !!prodState.result, onStep: (m) => { if (prodState.uri === u) { prodState.step = m; rerenderTagTab(); } } });
+      } catch (e) {
+        WARN("豆包分析失败", e);
+        if (prodState.uri === u) prodState.error = "豆包分析失败：" + e.message + (e.body ? `（${String(e.body).slice(0, 200)}）` : "");
+      } finally {
+        if (prodState.uri === u) prodState.busy = false;
+        rerenderTagTab();
+      }
+    });
+    body.querySelector('[data-a="copyprod"]')?.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(prodState.result.text); notify("已复制"); }
+      catch (_) { try { Spicetify.Platform.ClipboardAPI.copy(prodState.result.text); notify("已复制"); } catch (e) { notify("复制失败", true); } }
+    });
     foot.querySelector('[data-a="stop"]')?.addEventListener("click", () => { if (tagJob) tagJob.cancelled = true; });
     foot.querySelector('[data-a="batch"]')?.addEventListener("click", () => runBatchTag(uri, untagged));
   }
@@ -2159,6 +2322,22 @@
           rerenderTagTab();
         },
         (uris) => uris.length > 0 && uris.every(isTrackUri),
+      ).register();
+      new Spicetify.ContextMenu.Item(
+        "豆包制作分析",
+        async (uris) => {
+          const u = uris[0];
+          panelTab = "tag";
+          if (!panel.isConnected) openPanel();
+          notify("豆包分析中，结果会显示在「正在听」页（需要这首歌正在播放才会显示在面板里）");
+          try {
+            const r = await produceAnalysis(u, { force: false });
+            if (Spicetify.Player?.data?.item?.uri === u) { prodState.uri = u; prodState.result = r; }
+            rerenderTagTab();
+            notify("豆包分析完成");
+          } catch (e) { notify("豆包分析失败：" + e.message, true); }
+        },
+        (uris) => uris.length === 1 && isTrackUri(uris[0]) && !!settings.doubaoKey,
       ).register();
     }
   } catch (e) { WARN("右键菜单注册失败", e); }
@@ -2272,6 +2451,13 @@
         <label class="aif-chk"><input type="checkbox" data-s="autoTagPlaying" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析正在播放的歌</label>
         <label class="aif-chk"><input type="checkbox" data-s="tagKnowledgeFallback" ${settings.tagKnowledgeFallback ? "checked" : ""}>拿不到音频时按歌名和数据推测（会标明「推测」）</label>
         <p class="aif-note">顺序：Spotify 30 秒试听 → YouTube（Gemini 直接读公开视频，不下载）→ 推测。标签以情绪和场景为主，会出现在「筛选」页，也能被 AI 筛选用到。</p>
+      </div>
+      <div class="aif-sec"><span class="aif-lbl">豆包（火山方舟）· 音乐制作分析</span>
+        <input class="aif-in w" data-k="doubaoKey" type="password" placeholder="火山方舟 API Key（console.volcengine.com/ark 创建）" value="${esc(settings.doubaoKey)}" style="margin-bottom:6px">
+        <input class="aif-in w" data-k="doubaoModel" placeholder="模型 ID 或接入点 ep-xxxx（留空默认 ${DOUBAO_MODEL_DEFAULT}，需支持音频理解）" value="${esc(settings.doubaoModel)}" style="margin-bottom:6px">
+        <input class="aif-in w" data-k="doubaoBaseUrl" placeholder="接口地址" value="${esc(settings.doubaoBaseUrl)}" style="margin-bottom:6px">
+        <label class="aif-chk"><input type="checkbox" data-s="doubaoViaProxy" ${settings.doubaoViaProxy ? "checked" : ""}>经 Spicetify CORS 代理转发（只在直连被拦时打开；打开后 Key 会经过代理服务器）</label>
+        <p class="aif-note">需要先在火山方舟控制台开通对应模型。豆包会听 30 秒试听片段，从节奏、低频、和声、音色、编曲、混音角度分析，并给出做类似歌的建议。</p>
       </div>
       <div class="aif-sec"><span class="aif-lbl">推荐</span>
         <div class="aif-row">种子数 <input class="aif-in" type="number" data-n="recSeedCount" value="${settings.recSeedCount}">
