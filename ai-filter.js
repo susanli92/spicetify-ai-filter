@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.4.2
+// VERSION: 0.5.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.4.2";
+  const VERSION = "0.5.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -70,6 +70,8 @@
     doubaoModel: "",
     doubaoBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     doubaoViaProxy: false,      // 浏览器直连被拦时，经 Spicetify CORS 代理转发（Key 会经过代理服务器）
+    tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini
+    showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
   };
   const DEFAULT_MODELS = {
     gemini: "gemini-3.6-flash",
@@ -1311,6 +1313,20 @@
    * ------------------------------------------------------------------ */
   const AUDIO_MODEL_DEFAULT = "gemini-3.6-flash";
   const geminiAudioKey = () => (settings.geminiKey || (settings.aiProvider === "gemini" ? settings.aiKey : "")).trim();
+  const tagProvider = () => settings.tagProvider === "gemini" ? "gemini" : settings.tagProvider === "doubao" ? "doubao" : (settings.doubaoKey ? "doubao" : "gemini");
+  const tagReady = () => (tagProvider() === "doubao" ? !!settings.doubaoKey.trim() : !!geminiAudioKey());
+  const PROVIDER_NAME = { doubao: "豆包", gemini: "Gemini" };
+  // 用选定的 AI 听音频打标签（b64 为空时只按文字推测）
+  async function tagWithProvider(ctx, b64, src) {
+    if (tagProvider() === "doubao") {
+      let text;
+      try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM); }
+      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
+      return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "豆包" });
+    }
+    const parts = b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text: ctx }] : [{ text: ctx }];
+    return Object.assign(cleanTags(await geminiGenerate(parts), src), { by: "Gemini" });
+  }
 
   async function fetchTrackInfo(trackId) {
     const hex = base62ToHex(trackId);
@@ -1465,10 +1481,11 @@
       const purl = info.previewUrl || (await previewFromEmbed(id));
       const b64 = purl ? await fetchAudioBase64(purl) : null;
       if (b64) {
-        onStep("AI 正在听试听片段…");
-        tags = cleanTags(await geminiGenerate([{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text: ctx }]), "preview");
+        onStep(`${PROVIDER_NAME[tagProvider()]} 正在听试听片段…`);
+        tags = await tagWithProvider(ctx, b64, "preview");
       }
-      if (!tags && settings.youtubeKey) {
+      // YouTube 只有 Gemini 能直接读，所以这一步总是用 Gemini（需要填了 Gemini Key）
+      if (!tags && settings.youtubeKey && geminiAudioKey()) {
         onStep("没有试听片段，去 YouTube 找…");
         const yt = await youtubeFind(info.artists?.[0] || rec?.artists?.[0]?.name || "", info.name || rec?.name || "", info.durationMs || rec?.durationMs || 0);
         if (yt) {
@@ -1479,11 +1496,12 @@
             { text: ctx + "\n（这是 YouTube 上的视频，只根据其中的音乐判断，忽略画面）" },
           ], { mediaResolution: "MEDIA_RESOLUTION_LOW" }), "youtube");
           tags.youtube = yt.url;
+          tags.by = "Gemini";
         }
       }
       if (!tags && settings.tagKnowledgeFallback) {
         onStep("拿不到音频，按歌曲信息推测…");
-        tags = cleanTags(await geminiGenerate([{ text: ctx + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）" }]), "guess");
+        tags = await tagWithProvider(ctx + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）", null, "guess");
       }
       if (!tags) throw new Error("没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
       await dbSetMany("tags", [[id, tags]]);
@@ -1531,7 +1549,7 @@
     const url = `${base}${path}`;
     return settings.doubaoViaProxy ? viaCorsProxy(url) : url;
   }
-  async function doubaoAnalyze(ctxText, audioB64) {
+  async function doubaoAnalyze(ctxText, audioB64, system = PROD_SYSTEM) {
     const key = settings.doubaoKey.trim();
     if (!key) throw new Error("请先在「设置」里填写豆包（火山方舟）API Key");
     const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
@@ -1555,7 +1573,7 @@
       content.push({ type: "input_text", text: ctxText });
       const j = await call(() => fetchJson(doubaoUrl("/responses"), {
         method: "POST", headers,
-        body: JSON.stringify({ model, instructions: PROD_SYSTEM, input: [{ role: "user", content }] }),
+        body: JSON.stringify({ model, instructions: system, input: [{ role: "user", content }] }),
       }, 180000));
       const text = j.output_text || (j.output || []).flatMap((o) => o.content || []).filter((c) => c.type === "output_text" || c.text).map((c) => c.text).join("\n");
       if (text) return text;
@@ -1569,7 +1587,7 @@
     content.push({ type: "text", text: ctxText });
     const j = await call(() => fetchJson(doubaoUrl("/chat/completions"), {
       method: "POST", headers,
-      body: JSON.stringify({ model, messages: [{ role: "system", content: PROD_SYSTEM }, { role: "user", content }] }),
+      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content }] }),
     }, 180000));
     return j.choices?.[0]?.message?.content || "";
   }
@@ -1790,6 +1808,14 @@
   .aif-mini{background:#2a2a2a;border:1px solid #3a3a3a;color:#ddd;border-radius:999px;padding:2px 10px;font-size:11px;cursor:pointer}
   .aif-mini:hover{border-color:#aaa}
   .aif-mini:disabled{opacity:.4;cursor:default}
+  .aif-nowbar{position:fixed;z-index:9998;max-width:min(620px,60vw);display:flex;align-items:center;gap:10px;flex-wrap:nowrap;
+    background:#fff;color:#111;border-radius:10px;padding:7px 30px 7px 12px;box-shadow:0 6px 24px rgba(0,0,0,.45);cursor:pointer;font-size:12.5px}
+  .aif-nb-vibe{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto}
+  .aif-nb-dim{color:#666;font-weight:500}
+  .aif-nb-chips{display:flex;gap:4px;flex:0 0 auto}
+  .aif-nb-chip{background:#1ed760;color:#000;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap}
+  .aif-nb-x{position:absolute;right:8px;top:50%;transform:translateY(-50%);color:#888;font-size:16px;line-height:1;padding:2px}
+  .aif-nb-x:hover{color:#000}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -2216,7 +2242,7 @@
       ${tags.scenes?.length ? `<div class="aif-lbl">场景</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.scenes, "inc")}</div>` : ""}
       ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
       ${tags.instruments?.length ? `<div class="aif-lbl">音色 / 乐器</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.instruments)}</div>` : ""}
-      <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || ""].filter(Boolean).join(" · "))}
+      <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || "", tags.by || ""].filter(Boolean).join(" · "))}
         ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}</p>`;
   }
 
@@ -2247,10 +2273,48 @@
       rerenderTagTab();
     }
   }
-  function rerenderTagTab() { if (panel.isConnected && panelTab === "tag") renderPanel(); }
+  function rerenderTagTab() { renderNowBar(); if (panel.isConnected && panelTab === "tag") renderPanel(); }
+
+  /* ---------- 播放栏上方的标签条 ---------- */
+  const nowBar = document.createElement("div");
+  nowBar.className = "aif-nowbar";
+  nowBar.title = "点一下打开「正在听」";
+  nowBar.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x]")) { settings.showNowBar = false; saveSettings(); renderNowBar(); notify("已隐藏标签条，可以在「正在听」页重新打开"); return; }
+    panelTab = "tag";
+    if (!panel.isConnected) openPanel(); else renderPanel();
+  });
+  function positionNowBar() {
+    if (!nowBar.isConnected) return;
+    const bar = document.querySelector('.Root__now-playing-bar, [data-testid="now-playing-bar"], footer');
+    if (!bar) { nowBar.style.display = "none"; return; }
+    const w = bar.querySelector('[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying') || bar;
+    const br = bar.getBoundingClientRect(), wr = w.getBoundingClientRect();
+    nowBar.style.left = `${Math.max(8, wr.left)}px`;
+    nowBar.style.bottom = `${Math.max(0, window.innerHeight - br.top) + 8}px`;
+    nowBar.style.display = "";
+  }
+  function renderNowBar() {
+    const uri = Spicetify.Player?.data?.item?.uri;
+    if (!settings.showNowBar || !isTrackUri(uri)) { nowBar.remove(); return; }
+    const mine = nowTag.uri === uri;
+    const t = mine ? nowTag.tags : null;
+    let html = "";
+    if (mine && nowTag.status === "busy") html = `<span class="aif-nb-vibe aif-nb-dim">${esc(nowTag.step || "AI 正在听这首歌…")}</span>`;
+    else if (t) {
+      const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
+      html = `${t.vibe ? `<span class="aif-nb-vibe">${esc(t.vibe)}</span>` : ""}<span class="aif-nb-chips">${chips.map((c) => `<span class="aif-nb-chip">${esc(c)}</span>`).join("")}</span>`;
+    } else { nowBar.remove(); return; }
+    nowBar.innerHTML = `${html}<span class="aif-nb-x" data-x title="隐藏">×</span>`;
+    if (!nowBar.isConnected) document.body.appendChild(nowBar);
+    positionNowBar();
+  }
+  window.addEventListener("resize", positionNowBar);
+  setInterval(positionNowBar, 2000);
+  refreshNowTag().then(renderNowBar);
 
   function renderTag(body, foot, uri, a) {
-    const hasKey = !!geminiAudioKey();
+    const hasKey = tagReady();
     const item = Spicetify.Player?.data?.item;
     const meta = item?.metadata || {};
     const playingName = item?.name || meta.title || "";
@@ -2259,7 +2323,13 @@
     if (item?.uri !== nowTag.uri) refreshNowTag().then(rerenderTagTab);
     const untagged = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records).filter((r) => !r.aiTags) : [];
     body.innerHTML = `
-      ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要 Gemini Key（Google AI Studio 可免费申请），请先在「设置 → 听歌打标签」里填写。</p>`}
+      ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要豆包或 Gemini 的 Key，请先在「设置」里填写。</p>`}
+      <div class="aif-row" style="margin-bottom:10px"><span class="aif-note">打标签用</span>
+        <select class="aif-in" data-a="prov">
+          <option value="auto" ${settings.tagProvider === "auto" ? "selected" : ""}>自动（有豆包 Key 就用豆包）</option>
+          <option value="doubao" ${settings.tagProvider === "doubao" ? "selected" : ""}>豆包</option>
+          <option value="gemini" ${settings.tagProvider === "gemini" ? "selected" : ""}>Gemini</option>
+        </select><span class="aif-note">当前：${PROVIDER_NAME[tagProvider()]}</span></div>
       <div class="aif-sec"><span class="aif-lbl">正在播放</span>
         ${isTrackUri(item?.uri) ? `<div class="aif-track" style="border:0">
           ${img ? `<img src="${esc(img.replace("spotify:image:", "https://i.scdn.co/image/"))}">` : "<img>"}
@@ -2270,7 +2340,7 @@
       </div>
       <div class="aif-sec"><span class="aif-lbl">批量打标签</span>
         ${a ? `<p class="aif-note">${isActive(curFilter()) ? "当前筛选结果" : "整个歌单"}里还有 <b>${untagged.length}</b> 首没有 AI 标签。
-          每首大约用 1 次 Gemini 请求（30 秒试听约 1 千 token），免费额度有每分钟次数限制，所以会一首一首慢慢来。</p>
+          每首调用 1 次 AI（${PROVIDER_NAME[tagProvider()]}），会一首一首慢慢来，遇到频率限制会自动等待。</p>
           ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
@@ -2283,7 +2353,8 @@
           <p class="aif-note">${prodState.result.heard ? "豆包听了 30 秒试听片段" : "没有音频，豆包按歌曲数据推测"} · ${esc(prodState.result.model)}
           <button class="aif-ghost" data-a="copyprod" style="padding:2px 10px;font-size:11px;margin-left:6px">复制</button></p>` : ""}
       </div>
-      <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>`;
+      <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>
+      <label class="aif-chk"><input type="checkbox" data-a="nowbar" ${settings.showNowBar ? "checked" : ""}>在播放栏上方固定显示标签</label>`;
     if (isTrackUri(item?.uri) && prodState.uri !== item.uri && !prodState.busy) {
       prodState.uri = item.uri; prodState.result = null; prodState.error = "";
       dbGetMany("tags", [`prod:${idOf(item.uri)}`]).then((m) => {
@@ -2295,6 +2366,8 @@
       <button class="aif-go" data-a="now" ${!hasKey || !isTrackUri(item?.uri) || nowTag.status === "busy" ? "disabled" : ""}>${nowTag.tags && nowTag.uri === item?.uri ? "重新分析这首" : "分析这首"}</button>
       ${a ? (tagJob ? `<button class="aif-ghost" data-a="stop">停止批量</button>` : `<button class="aif-ghost" data-a="batch" ${!hasKey || !untagged.length ? "disabled" : ""}>批量打标签（${untagged.length}）</button>`) : ""}`;
     body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
+    body.querySelector('[data-a="prov"]').onchange = (e) => { settings.tagProvider = e.target.value; saveSettings(); renderPanel(); };
+    body.querySelector('[data-a="nowbar"]')?.addEventListener("change", (e) => { settings.showNowBar = e.target.checked; saveSettings(); renderNowBar(); });
     foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
     body.querySelector('[data-a="prod"]')?.addEventListener("click", async () => {
       const u = item.uri;
@@ -2348,7 +2421,8 @@
   function onSongChange() {
     clearTimeout(autoTimer);
     refreshNowTag().then(rerenderTagTab);
-    if (!settings.autoTagPlaying || !geminiAudioKey()) return;
+    renderNowBar();
+    if (!settings.autoTagPlaying || !tagReady()) return;
     const uri = Spicetify.Player?.data?.item?.uri;
     if (!isTrackUri(uri)) return;
     autoTimer = setTimeout(async () => {
@@ -2357,7 +2431,7 @@
       if (cached) return;
       try {
         const t = await runNowTag(false);
-        if (t) notify(`🏷 ${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
+        if (t && !settings.showNowBar) notify(`${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
       } catch (e) { WARN("自动打标签失败", e); }
     }, Math.max(3, settings.autoTagAfterSec) * 1000);
   }
@@ -2376,7 +2450,7 @@
             try {
               const t = await tagTrack(u, { force: list.length === 1 });
               ok++;
-              if (list.length === 1) notify(`🏷 ${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
+              if (list.length === 1) notify(`${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
             } catch (e) { notify("分析失败：" + e.message, true); if (e.status && e.status !== 429) break; }
           }
           if (list.length > 1) notify(`分析完成 ${ok}/${list.length} 首`);
