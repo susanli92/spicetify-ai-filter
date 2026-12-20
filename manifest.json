@@ -1,0 +1,8 @@
+{
+  "name": "AI Filter（AI 歌单筛选）",
+  "description": "按风格、氛围、情绪、BPM、能量、年份、人声、调性筛选歌单并直接显示；支持自然语言 AI 筛选和新歌推荐。",
+  "preview": "",
+  "main": "ai-filter.js",
+  "readme": "README.md",
+  "tags": ["filter", "ai", "playlist", "bpm", "genre"]
+}
