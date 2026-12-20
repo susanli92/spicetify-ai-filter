@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.4
+// VERSION: 0.9.5
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.4";
+  const VERSION = "0.9.5";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -197,6 +197,8 @@
   const inflight = new Map(); let inflightSeq = 0;
   const diagSave = () => { try { localStorage.setItem(DIAG_KEY, JSON.stringify({ slow: diag.slow, hb: Date.now(), ver: (typeof VERSION === "string" ? VERSION : ""), inflight: [...inflight.values()] })); } catch (_) {} };
   setInterval(diagSave, 1000);
+  const hookHits = {};
+  function hookHit(k) { hookHits[k] = (hookHits[k] || 0) + 1; }
   function traced(name, fn) {
     const w = function (...args) {
       const id = ++inflightSeq, t0 = performance.now();
@@ -1213,6 +1215,8 @@
   const ORIG_GET_CONTENTS = PlaylistAPI.getContents.__aifOrig || PlaylistAPI.getContents.bind(PlaylistAPI);
   const ORIG_GET_PLAYLIST = PlaylistAPI.getPlaylist ? (PlaylistAPI.getPlaylist.__aifOrig || PlaylistAPI.getPlaylist.bind(PlaylistAPI)) : null;
   const ORIG_PLAY = Platform.PlayerAPI?.play ? (Platform.PlayerAPI.play.__aifOrig || Platform.PlayerAPI.play.bind(Platform.PlayerAPI)) : null;
+  const LIB = Platform.LibraryAPI;
+  const ORIG_LIB_GET_TRACKS = LIB?.getTracks ? (LIB.getTracks.__aifOrig || LIB.getTracks.bind(LIB)) : null;
   const prevGetContents = ORIG_GET_CONTENTS;
   const prevGetPlaylist = ORIG_GET_PLAYLIST;
   const prevPlay = ORIG_PLAY;
@@ -1245,7 +1249,7 @@
         }
       } catch (_) {}
       try {
-        const lib = await Platform.LibraryAPI.getTracks({ limit: Number.MAX_SAFE_INTEGER });
+        const lib = await (ORIG_LIB_GET_TRACKS || Platform.LibraryAPI.getTracks.bind(Platform.LibraryAPI))({ limit: Number.MAX_SAFE_INTEGER });
         return lib?.items || [];
       } catch (_) { return []; }
     }
@@ -1314,6 +1318,7 @@
   function installHooks() {
     if (!PlaylistAPI.getContents.__aif) {
     PlaylistAPI.getContents = traced("接管：读歌单", async function (uri, options) {
+      hookHit("PlaylistAPI.getContents " + (canon(uri) === LIKED ? "(点赞)" : ""));
       if (typeof uri === "string" && hasView(canon(uri))) {
         try {
           const items = await viewItems(canon(uri), options);
@@ -1330,6 +1335,7 @@
 
     if (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) {
       PlaylistAPI.getPlaylist = traced("接管：读歌单信息", async function (uri, metaOpts, contentsOpts) {
+        hookHit("PlaylistAPI.getPlaylist " + (canon(uri) === LIKED ? "(点赞)" : ""));
         const res = await prevGetPlaylist(uri, metaOpts, contentsOpts);
         if (res?.contents && typeof uri === "string" && hasView(canon(uri))) {
           try {
@@ -1370,6 +1376,34 @@
       Platform.PlayerAPI.play.__aif = true;
       Platform.PlayerAPI.play.__aifOrig = ORIG_PLAY;
     }
+
+    // 「已点赞的歌曲」页面不走 PlaylistAPI，而是 LibraryAPI.getTracks：同样接管
+    if (ORIG_LIB_GET_TRACKS && !LIB.getTracks.__aif) {
+      LIB.getTracks = traced("接管：读点赞歌曲", async function (opts) {
+        hookHit("LibraryAPI.getTracks");
+        if (hasView(LIKED)) {
+          try {
+            const base = { ...(opts || {}) }; delete base.offset; delete base.limit;
+            const all = await ORIG_LIB_GET_TRACKS({ ...base, offset: 0, limit: Number.MAX_SAFE_INTEGER });
+            let items = Array.isArray(all?.items) ? all.items : [];
+            const st = viewFilters.get(LIKED);
+            if (st) items = items.filter((it) => st.allowed.has(it.uri));
+            const so = viewSorts.get(LIKED);
+            if (so) {
+              const key = (it) => dateOf(it.uri) || "";
+              items = [...items].sort((x, y) => { const a = key(x), b = key(y); if (!a && !b) return 0; if (!a) return 1; if (!b) return -1; return so.dir === "asc" ? a.localeCompare(b) : b.localeCompare(a); });
+            }
+            if (!base.textFilter && !base.filters) viewLast.set(LIKED, items);
+            const off = typeof opts?.offset === "number" ? opts.offset : 0;
+            const lim = typeof opts?.limit === "number" ? opts.limit : items.length;
+            return { ...all, items: items.slice(off, off + lim), totalLength: items.length, unfilteredTotalLength: items.length, offset: off, limit: lim };
+          } catch (e) { WARN("点赞歌曲筛选视图出错，显示原列表", e); }
+        }
+        return ORIG_LIB_GET_TRACKS.apply(this, arguments);
+      });
+      LIB.getTracks.__aif = true;
+      LIB.getTracks.__aifOrig = ORIG_LIB_GET_TRACKS;
+    }
   }
 
   // 其他插件（比如 Sort-Play）后加载时会把这些接管覆盖掉：有筛选生效时定时检查，被盖掉就重新接上
@@ -1378,7 +1412,7 @@
     if (!viewFilters.size && !viewSorts.size) return;
     if (Date.now() - retakeWin > 60000) { retakes = 0; retakeWin = Date.now(); }
     if (retakes >= 5) return; // 一分钟内被覆盖太多次，说明在和别的插件抢，先不抢了
-    if (!PlaylistAPI.getContents.__aif || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
+    if (!PlaylistAPI.getContents.__aif || (ORIG_LIB_GET_TRACKS && !LIB.getTracks.__aif) || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
       WARN("播放/歌单接管被其他插件覆盖，重新接管");
       retakes++;
       installHooks();
@@ -1437,6 +1471,7 @@
     if (!invalidated) {
       try { PlaylistAPI.getEvents?.()?.emit?.("update", { uri }); } catch (_) {}
       if (uri === LIKED) likedContextUri().then((u) => { try { PlaylistAPI.getEvents?.()?.emit?.("update", { uri: u }); } catch (_) {} });
+      if (uri === LIKED) { try { Platform.LibraryAPI?.getEvents?.()?.emit?.("update", { list: "tracks" }); } catch (_) {} }
     }
   }
 
@@ -3419,6 +3454,7 @@
     return `<div class="aif-sec"><span class="aif-lbl">卡顿诊断</span>
       <p class="aif-note">上次关闭/卡死前还没做完的插件操作：${stuck.length ? stuck.map((x) => `<br>· ${esc(x.name)} ${esc(x.info)}（已经跑了 ${Math.round((diagPrev.hb - x.at) / 1000)} 秒）`).join("") : "没有"}</p>
       <p class="aif-note">最近比较慢的插件操作（超过 0.15 秒）：${slow.length ? slow.map((x) => `<br>· ${fmt(x.at)} ${esc(x.name)} ${esc(x.info)} — ${x.ms} 毫秒`).join("") : "没有"}</p>
+      <p class="aif-note">Spotify 读歌单用到的接口：${Object.keys(hookHits).length ? Object.entries(hookHits).map(([k, v]) => `${esc(k)} ×${v}`).join("；") : "还没有"}</p>
       <button class="aif-ghost" data-a="copydiag">复制诊断信息</button></div>`;
   }
   function renderSettings(body, foot) {
@@ -3526,7 +3562,7 @@
       if (el.dataset.s === "showNpInfo") renderNpInfo();
     }));
     body.querySelector('[data-a="copydiag"]')?.addEventListener("click", () => {
-      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
+      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
       try { Spicetify.copyToClipboard ? Spicetify.copyToClipboard(txt) : navigator.clipboard.writeText(txt); notify("已复制，粘贴给 Claude 就行"); } catch (_) { notify("复制失败", true); }
     });
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
