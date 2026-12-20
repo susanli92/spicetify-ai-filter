@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.10
+// VERSION: 0.5.11
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.10";
+  const VERSION = "0.5.11";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2947,6 +2947,40 @@
     body.querySelector('select[data-k="aiProvider"]').onchange = (e) => { settings.aiProvider = e.target.value; settings.aiModel = ""; saveSettings(); renderPanel(); };
     foot.querySelector('[data-a="clr"]').onclick = async () => { await dbClear(); analyses.clear(); notify("缓存已清空"); };
   }
+
+  /* ------------------------------------------------------------------ *
+   * 播放栏右下角：清空队列（只清你手动加进「接下来播放」的歌，不动正在播放的歌单）
+   * ------------------------------------------------------------------ */
+  async function clearQueue() {
+    const P = Platform.PlayerAPI;
+    try {
+      if (typeof P?.clearQueue === "function") { await P.clearQueue(); notify("播放队列已清空"); return; }
+    } catch (e) { WARN("clearQueue 失败，改用逐首移除", e); }
+    let queued = [];
+    try {
+      const q = typeof P?.getQueue === "function" ? await P.getQueue() : P?._queue?._queueState || null;
+      queued = (q?.queued || []).map((t) => ({ uri: t.uri, uid: t.uid }));
+    } catch (_) {}
+    if (!queued.length) {
+      try {
+        queued = (Spicetify.Queue?.nextTracks || [])
+          .filter((t) => t?.provider === "queue")
+          .map((t) => ({ uri: t.contextTrack?.uri, uid: t.contextTrack?.uid }))
+          .filter((t) => t.uri);
+      } catch (_) {}
+    }
+    if (!queued.length) { notify("队列里没有手动加入的歌"); return; }
+    try {
+      if (typeof P?.removeFromQueue === "function") await P.removeFromQueue(queued);
+      else await Spicetify.removeFromQueue(queued);
+      notify(`已清空播放队列（${queued.length} 首）`);
+    } catch (e) { notify("清空队列失败：" + e.message, true); }
+  }
+  const CLEAR_ICON = `<svg role="img" height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M1 3h9v1.5H1zm0 4h9v1.5H1zm0 4h6v1.5H1zm10.47-.53L13 11.94l1.53-1.47 1.06 1.06L14.06 13l1.53 1.53-1.06 1.06L13 14.06l-1.53 1.53-1.06-1.06L11.94 13l-1.53-1.47z"/></svg>`;
+  try {
+    if (Spicetify.Playbar?.Button) new Spicetify.Playbar.Button("清空播放队列", CLEAR_ICON, clearQueue, false, false, true);
+    else WARN("当前 Spicetify 版本没有 Playbar.Button，无法在播放栏加按钮");
+  } catch (e) { WARN("播放栏按钮添加失败", e); }
 
   // 方便调试：在 DevTools 里用 window.AIFilter 查看
   window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack };
