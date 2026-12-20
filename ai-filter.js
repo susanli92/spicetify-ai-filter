@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.0
+// VERSION: 0.5.1
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.0";
+  const VERSION = "0.5.1";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1808,13 +1808,13 @@
   .aif-mini{background:#2a2a2a;border:1px solid #3a3a3a;color:#ddd;border-radius:999px;padding:2px 10px;font-size:11px;cursor:pointer}
   .aif-mini:hover{border-color:#aaa}
   .aif-mini:disabled{opacity:.4;cursor:default}
-  .aif-nowbar{position:fixed;z-index:9998;max-width:min(620px,60vw);display:flex;align-items:center;gap:10px;flex-wrap:nowrap;
-    background:#fff;color:#111;border-radius:10px;padding:7px 30px 7px 12px;box-shadow:0 6px 24px rgba(0,0,0,.45);cursor:pointer;font-size:12.5px}
-  .aif-nb-vibe{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto}
+  .aif-nowbar{position:fixed;z-index:9998;max-width:min(560px,55vw);display:flex;flex-direction:column;align-items:flex-start;gap:6px;
+    background:#fff;color:#111;border-radius:10px;padding:8px 30px 8px 12px;box-shadow:0 6px 24px rgba(0,0,0,.45);cursor:pointer;font-size:12.5px}
+  .aif-nb-vibe{font-weight:600;line-height:1.45;white-space:normal;word-break:break-word}
   .aif-nb-dim{color:#666;font-weight:500}
-  .aif-nb-chips{display:flex;gap:4px;flex:0 0 auto}
+  .aif-nb-chips{display:flex;flex-wrap:wrap;gap:4px}
   .aif-nb-chip{background:#1ed760;color:#000;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap}
-  .aif-nb-x{position:absolute;right:8px;top:50%;transform:translateY(-50%);color:#888;font-size:16px;line-height:1;padding:2px}
+  .aif-nb-x{position:absolute;right:8px;top:8px;color:#888;font-size:16px;line-height:1;padding:2px}
   .aif-nb-x:hover{color:#000}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
