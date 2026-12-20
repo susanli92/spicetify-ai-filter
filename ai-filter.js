@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.8
+// VERSION: 0.5.9
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.8";
+  const VERSION = "0.5.9";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -60,6 +60,7 @@
     // AI 听歌打标签
     autoTagPlaying: true,       // 听歌时自动分析正在播放的歌
     autoTagAfterSec: 15,        // 播放多少秒后才分析（跳过的歌不浪费额度）
+    autoTagOnlySaved: true,     // 只自动分析已收藏的歌（点赞过，或在你的歌单里）
     geminiKey: "",              // 听音频用的 Gemini Key（AI 服务商选 Gemini 时可留空，直接用上面的 Key）
     audioModel: "",             // 听音频用的模型，留空默认
     youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
@@ -2527,7 +2528,7 @@
     const uri = item?.uri;
     if (!isTrackUri(uri)) { Object.assign(nowTag, { uri: null, tags: null, status: "", error: "" }); return; }
     if (nowTag.uri !== uri) {
-      Object.assign(nowTag, { uri, tags: null, status: "", error: "" });
+      Object.assign(nowTag, { uri, tags: null, status: "", error: "", skipped: false });
       nowTag.tags = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri)) || null;
     }
   }
@@ -2612,6 +2613,7 @@
           <div class="t"><div>${esc(playingName)}</div><div class="s">${esc(playingArtist)}</div></div></div>` : `<p class="aif-note">现在没有在播放歌曲。</p>`}
         ${nowTag.status === "busy" ? `<p class="aif-note">⏳ ${esc(nowTag.step || "分析中…")}</p>` : ""}
         ${nowTag.error ? `<p class="aif-warn">分析失败：${esc(nowTag.error)}</p>` : ""}
+        ${nowTag.skipped && nowTag.uri === item?.uri && !nowTag.tags ? `<p class="aif-note">这首歌没有收藏（没点赞、也不在你的歌单里），所以没有自动分析。想要的话点下面的「分析这首」。</p>` : ""}
         ${tagCard(nowTag.uri === item?.uri ? nowTag.tags : null)}
       </div>
       <div class="aif-sec"><span class="aif-lbl">批量打标签</span>
@@ -2630,6 +2632,7 @@
           <button class="aif-ghost" data-a="copyprod" style="padding:2px 10px;font-size:11px;margin-left:6px">复制</button></p>` : ""}
       </div>
       <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>
+      <label class="aif-chk"><input type="checkbox" data-a="onlysaved" ${settings.autoTagOnlySaved ? "checked" : ""}>只自动分析已收藏的歌（点赞过，或在你的歌单里）</label>
       <label class="aif-chk"><input type="checkbox" data-a="nowbar" ${settings.showNowBar ? "checked" : ""}>在播放栏上方固定显示标签</label>`;
     if (isTrackUri(item?.uri) && prodState.uri !== item.uri && !prodState.busy) {
       prodState.uri = item.uri; prodState.result = null; prodState.error = "";
@@ -2643,6 +2646,7 @@
       ${a ? (tagJob ? `<button class="aif-ghost" data-a="stop">停止批量</button>` : `<button class="aif-ghost" data-a="batch" ${!hasKey || !untagged.length ? "disabled" : ""}>批量打标签（${untagged.length}）</button>`) : ""}`;
     body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
     body.querySelector('[data-a="prov"]').onchange = (e) => { settings.tagProvider = e.target.value; saveSettings(); renderPanel(); };
+    body.querySelector('[data-a="onlysaved"]')?.addEventListener("change", (e) => { settings.autoTagOnlySaved = e.target.checked; saveSettings(); });
     body.querySelector('[data-a="nowbar"]')?.addEventListener("change", (e) => { settings.showNowBar = e.target.checked; saveSettings(); renderNowBar(); });
     foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
     body.querySelector('[data-a="prod"]')?.addEventListener("click", async () => {
@@ -2692,6 +2696,35 @@
     if (panel.isConnected) renderPanel();
   }
 
+  // 这首歌收藏了吗：点赞过，或者在你资料库里的任意歌单里
+  let plIndex = { set: null, ts: 0, building: null };
+  async function myPlaylistIndex() {
+    if (plIndex.set && Date.now() - plIndex.ts < 30 * 60 * 1000) return plIndex.set;
+    if (plIndex.building) return plIndex.building;
+    plIndex.building = (async () => {
+      const set = new Set();
+      try {
+        const root = await Platform.RootlistAPI.getContents();
+        const pls = [];
+        const walk = (arr) => { for (const it of arr || []) { if (it?.type === "folder") walk(it.items); else if (it?.uri && /playlist/.test(it.uri)) pls.push(it.uri); } };
+        walk(root?.items);
+        await pool(pls, 4, async (u) => { for (const t of await fetchAllRaw(u)) if (t?.uri) set.add(t.uri); });
+      } catch (e) { WARN("读取你的歌单列表失败", e); }
+      plIndex = { set, ts: Date.now(), building: null };
+      return set;
+    })();
+    return plIndex.building;
+  }
+  try { PlaylistAPI.getEvents?.()?.addListener?.("operation", () => { plIndex.ts = 0; }); } catch (_) {}
+  async function isSavedTrack(uri) {
+    try {
+      const r = await Platform.LibraryAPI.contains(uri);
+      if (Array.isArray(r) ? r[0] : r) return true;
+    } catch (_) {}
+    for (const a of analyses.values()) if (a.records.some((x) => x.uri === uri)) return true;
+    return (await myPlaylistIndex()).has(uri);
+  }
+
   // 听歌时自动分析
   let autoTimer = null;
   function onSongChange() {
@@ -2705,6 +2738,10 @@
       if (Spicetify.Player?.data?.item?.uri !== uri) return;
       const cached = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri));
       if (cached) return;
+      if (settings.autoTagOnlySaved && !(await isSavedTrack(uri))) {
+        if (nowTag.uri === uri) { nowTag.skipped = true; rerenderTagTab(); }
+        return;
+      }
       try {
         const t = await runNowTag(false);
         if (t && !settings.showNowBar) notify(`${t.vibe || ""}  ${[...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)].join(" · ")}`);
@@ -2861,6 +2898,7 @@
         <div class="aif-row">播放超过 <input class="aif-in" type="number" data-n="autoTagAfterSec" value="${settings.autoTagAfterSec}"> 秒才开始自动分析</div>
         <p class="aif-note" style="margin-top:2px">这只是开始分析的时机（跳过的歌不浪费额度），不影响听哪一段。</p>
         <label class="aif-chk"><input type="checkbox" data-s="autoTagPlaying" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析正在播放的歌</label>
+        <label class="aif-chk"><input type="checkbox" data-s="autoTagOnlySaved" ${settings.autoTagOnlySaved ? "checked" : ""}>只自动分析已收藏的歌（点赞过，或在你的歌单里）</label>
         <label class="aif-chk"><input type="checkbox" data-s="tagKnowledgeFallback" ${settings.tagKnowledgeFallback ? "checked" : ""}>拿不到音频时按歌名和数据推测（会标明「推测」）</label>
         <p class="aif-note">顺序：Spotify 30 秒试听 → YouTube（Gemini 直接读公开视频，不下载）→ 推测。标签以情绪和场景为主，会出现在「筛选」页，也能被 AI 筛选用到。</p>
       </div>
