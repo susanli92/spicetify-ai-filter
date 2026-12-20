@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.3
+// VERSION: 0.9.4
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.3";
+  const VERSION = "0.9.4";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2886,12 +2886,16 @@
   });
   function positionNowBar() {
     if (!nowBar.isConnected) return;
-    const bar = document.querySelector('.Root__now-playing-bar, [data-testid="now-playing-bar"], footer');
-    if (!bar) { nowBar.style.display = "none"; return; }
-    const w = bar.querySelector('[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying') || bar;
-    const br = bar.getBoundingClientRect(), wr = w.getBoundingClientRect();
-    nowBar.style.left = `${Math.max(8, wr.left)}px`;
-    nowBar.style.bottom = `${Math.max(0, window.innerHeight - br.top) + 8}px`;
+    // 只找真正的播放栏（不要用通用的 footer，页面内容里也有 footer，会把标签条推到屏幕外）
+    const w = document.querySelector('.main-nowPlayingBar-left [data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying, [data-testid="now-playing-widget"]');
+    const bar = w?.closest('.Root__now-playing-bar, [data-testid="now-playing-bar"], .main-nowPlayingBar-nowPlayingBar, footer') || document.querySelector('.Root__now-playing-bar, [data-testid="now-playing-bar"]');
+    const vh = window.innerHeight;
+    let left = 16, bottom = 100;
+    const br = bar?.getBoundingClientRect(), wr = (w || bar)?.getBoundingClientRect();
+    if (br && br.height > 0 && br.top > vh * 0.5 && br.top < vh) { bottom = vh - br.top + 8; left = Math.max(8, wr?.left || 16); }
+    else if (wr && wr.height > 0 && wr.top > vh * 0.5 && wr.top < vh) { bottom = vh - wr.top + 8; left = Math.max(8, wr.left); }
+    nowBar.style.left = `${left}px`;
+    nowBar.style.bottom = `${bottom}px`;
     nowBar.style.display = "";
   }
   function renderNowBar() {
@@ -3580,8 +3584,8 @@
   .aif-colh{cursor:pointer;user-select:none;gap:4px}
   .aif-colh:hover{color:var(--text-base,#fff)}
   .aif-colh.on{color:#1ed760}
-  .aif-np{display:inline-flex;align-items:center;gap:6px;margin-left:8px;color:var(--text-subdued,#b3b3b3);font-size:12px;white-space:nowrap;flex-shrink:0;order:10}
-  .aif-npg{grid-column:1/-1;font-size:12px;color:var(--text-subdued,#b3b3b3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;margin-top:2px}`;
+  .aif-np{display:inline-flex;align-items:center;gap:9px;margin-left:6px;color:var(--text-subdued,#b3b3b3);font-size:12px;white-space:nowrap;flex-shrink:0;order:10}
+  .aif-npg{grid-area:aifgenres;grid-column:1/-1;font-size:12px;color:var(--text-subdued,#b3b3b3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;margin-top:2px}`;
   document.head.appendChild(extraCss);
 
   // 拿日期：先用已分析的数据，没有就逐首向 Spotify 要（有缓存、限速）
@@ -3743,18 +3747,34 @@
     const bar = document.querySelector(".main-nowPlayingBar-left, [data-testid='now-playing-bar']");
     const scope = (bar || document).querySelector(".main-nowPlayingWidget-nowPlaying, [data-testid='now-playing-widget']") || bar;
     if (!scope) return;
-    const titleRow = scope.querySelector(".main-trackInfo-name") || scope.querySelector('[data-testid="context-item-info-title"]')?.parentElement;
-    const info = scope.querySelector(".main-nowPlayingWidget-trackInfo, .main-trackInfo-container") || titleRow?.parentElement;
+    // 找歌名那一行和歌手那一行（不同版本 Spotify 结构不一样）
+    const titleLink = scope.querySelector('[data-testid="context-item-info-title"]') || scope.querySelector('[data-testid="context-item-link"]') || scope.querySelector('a[href^="/track/"], a[href^="/album/"]');
+    const artistNode = scope.querySelector('[data-testid="context-item-info-subtitles"], [data-testid$="-byline"]') || scope.querySelector('a[href^="/artist/"]');
+    let info = scope.querySelector(".main-nowPlayingWidget-trackInfo, .main-trackInfo-container");
+    if (!info && titleLink && artistNode) { let c = titleLink.parentElement; while (c && c !== scope && !c.contains(artistNode)) c = c.parentElement; info = c; }
+    const rowOf = (node) => { if (!node || !info) return null; let c = node; while (c && c.parentElement !== info) c = c.parentElement; return c; };
+    const titleRow = scope.querySelector(".main-trackInfo-name") || rowOf(titleLink);
+    const artistRow = scope.querySelector(".main-trackInfo-artists") || rowOf(artistNode);
     const parts = [d.date, d.bpm != null ? `${Math.round(d.bpm)} BPM` : "", d.energy != null ? `能量 ${d.energy}` : ""].filter(Boolean);
     if (titleRow) {
       let el = titleRow.querySelector(":scope > .aif-np");
-      if (!el) { el = document.createElement("span"); el.className = "aif-np"; titleRow.appendChild(el); }
+      if (!el) {
+        el = document.createElement("span"); el.className = "aif-np";
+        const cs = getComputedStyle(titleRow);
+        if (!/flex|grid/.test(cs.display)) { titleRow.style.display = "flex"; titleRow.style.alignItems = "center"; titleRow.style.minWidth = "0"; }
+        const nat = titleRow.querySelector('[data-encore-id="text"]') || titleLink;
+        if (nat) { const ns = getComputedStyle(nat); el.style.fontSize = ns.fontSize; el.style.lineHeight = ns.lineHeight; }
+        titleRow.appendChild(el);
+      }
       const html = parts.map((x) => `<span>• ${esc(x)}</span>`).join("");
       if (el.innerHTML !== html) el.innerHTML = html;
     }
     if (info) {
       let g = info.querySelector(":scope > .aif-npg");
-      if (!g) { g = document.createElement("div"); g.className = "aif-npg"; info.appendChild(g); }
+      if (!g) { g = document.createElement("div"); g.className = "aif-npg"; }
+      // 放在歌手那一行下面
+      if (artistRow && artistRow.parentElement === info) { if (artistRow.nextElementSibling !== g) artistRow.after(g); }
+      else if (g.parentElement !== info) info.appendChild(g);
       const txt = d.genres.map(titleCase).join(", ");
       if (g.textContent !== txt) { g.textContent = txt; g.title = txt; }
     }
