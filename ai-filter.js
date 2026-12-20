@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.5
+// VERSION: 0.5.6
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.5";
+  const VERSION = "0.5.6";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2785,7 +2785,8 @@
         <input class="aif-in w" data-k="geminiKey" type="password" placeholder="Gemini API Key（aistudio.google.com 免费申请；上面 AI 选了 Gemini 可留空）" value="${esc(settings.geminiKey)}" style="margin-bottom:6px">
         <input class="aif-in w" data-k="audioModel" placeholder="听歌用的模型（留空默认 ${AUDIO_MODEL_DEFAULT}）" value="${esc(settings.audioModel)}" style="margin-bottom:6px">
         <input class="aif-in w" data-k="youtubeKey" type="password" placeholder="YouTube Data API Key（可选：没有试听片段时去 YouTube 找）" value="${esc(settings.youtubeKey)}" style="margin-bottom:6px">
-        <div class="aif-row">播放超过 <input class="aif-in" type="number" data-n="autoTagAfterSec" value="${settings.autoTagAfterSec}"> 秒才自动分析</div>
+        <div class="aif-row">播放超过 <input class="aif-in" type="number" data-n="autoTagAfterSec" value="${settings.autoTagAfterSec}"> 秒才开始自动分析</div>
+        <p class="aif-note" style="margin-top:2px">这只是开始分析的时机（跳过的歌不浪费额度），不影响听哪一段。</p>
         <label class="aif-chk"><input type="checkbox" data-s="autoTagPlaying" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动分析正在播放的歌</label>
         <label class="aif-chk"><input type="checkbox" data-s="tagKnowledgeFallback" ${settings.tagKnowledgeFallback ? "checked" : ""}>拿不到音频时按歌名和数据推测（会标明「推测」）</label>
         <p class="aif-note">顺序：Spotify 30 秒试听 → YouTube（Gemini 直接读公开视频，不下载）→ 推测。标签以情绪和场景为主，会出现在「筛选」页，也能被 AI 筛选用到。</p>
