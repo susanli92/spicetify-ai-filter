@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.3.1
+// VERSION: 0.3.2
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.3.1";
+  const VERSION = "0.3.2";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -64,6 +64,7 @@
     audioModel: "",             // 听音频用的模型，留空默认
     youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
     tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
+    genreSources: null,         // 风格列表只用哪些来源（null = 全部）
   };
   const DEFAULT_MODELS = {
     gemini: "gemini-3.6-flash",
@@ -644,30 +645,50 @@
       vocal: null,
     };
   }
-  function finalizeRecord(r) {
+  // 风格来源（显示名）
+  const GENRE_SOURCES = [
+    ["spotifyTrack", "Spotify（单曲）"], ["spotifyArtist", "Spotify（艺人）"], ["everynoise", "EveryNoise（艺人）"],
+    ["lastfmTrack", "Last.fm（单曲）"], ["lastfmArtist", "Last.fm（艺人）"], ["deezer", "Deezer（专辑）"],
+    ["musicbrainz", "MusicBrainz"], ["discogs", "Discogs"], ["ai", "AI 听歌"],
+  ];
+  // 按当前勾选的来源算出这首歌的风格
+  function recomputeGenres(r) {
+    const sel = Array.isArray(settings.genreSources) && settings.genreSources.length ? settings.genreSources : null;
     const tagSet = new Map();
+    for (const [src, list] of Object.entries(r.genreSrc || {})) {
+      if (sel && !sel.includes(src)) continue;
+      for (const n of list) tagSet.set(n, (tagSet.get(n) || 0) + (src === "ai" ? 2 : 1));
+    }
+    r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
+  }
+
+  function finalizeRecord(r) {
     const moodSet = new Set(moodsFromFeatures(r.f));
     const enabled = {
       spotifyTrack: settings.srcSpotifyTrack, spotifyArtist: settings.srcSpotifyArtist, everynoise: settings.srcEveryNoise,
       lastfmArtist: settings.srcLastfmArtist, lastfmTrack: settings.srcLastfmTrack, deezer: settings.srcDeezer,
       musicbrainz: settings.srcMusicBrainz, discogs: settings.srcDiscogs,
     };
+    r.genreSrc = {};
     for (const [srcName, list] of Object.entries(r.genresBy)) {
       if (enabled[srcName] === false) continue;
+      const out = [];
       for (const t of list || []) {
         const n = normTag(t);
         if (!n) continue;
         if (MOOD_TAGS[n]) { moodSet.add(MOOD_TAGS[n]); continue; }
         if (r.artists.some((a) => (a.name || "").toLowerCase() === n)) continue;
-        tagSet.set(n, (tagSet.get(n) || 0) + 1);
+        if (!out.includes(n)) out.push(n);
       }
+      if (out.length) r.genreSrc[srcName] = out;
     }
     if (r.aiTags) {
-      for (const g of r.aiTags.genres || []) { const n = normTag(g); if (n) tagSet.set(n, (tagSet.get(n) || 0) + 2); }
+      const ai = (r.aiTags.genres || []).map(normTag).filter(Boolean);
+      if (ai.length) r.genreSrc.ai = [...new Set(ai)];
       for (const m of r.aiTags.moods || []) moodSet.add(m);
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
-    r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
+    recomputeGenres(r);
     r.moods = [...moodSet];
     r.camelot = camelotOf(r.f);
     r.vocal = r.f?.instr == null ? null : r.f.instr >= 50 ? "instrumental" : "vocal";
@@ -1592,6 +1613,9 @@
   .aif-range input[type=range]::-webkit-slider-runnable-track{background:transparent;height:26px}
   .aif-range input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:16px;height:16px;border-radius:50%;background:#fff;border:0;margin-top:5px;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.5)}
   .aif-range input[type=range]:active::-webkit-slider-thumb{cursor:grabbing;transform:scale(1.15)}
+  .aif-srcrow{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:8px}
+  .aif-srcchip{font-size:11px;padding:3px 8px}
+  .aif-chip:not(.inc).aif-srcchip{opacity:.55}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -1781,12 +1805,21 @@
       return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || y[1] - x[1];
     });
     const cov = fac.coverage;
+    // 来源勾选：只显示有数据的来源，并标出各自覆盖了多少首
+    const srcCount = new Map();
+    for (const r of a.records) for (const k of Object.keys(r.genreSrc || {})) srcCount.set(k, (srcCount.get(k) || 0) + 1);
+    const selSrc = Array.isArray(settings.genreSources) && settings.genreSources.length ? settings.genreSources : null;
+    const srcChips = GENRE_SOURCES.filter(([k]) => srcCount.has(k)).map(([k, label]) =>
+      `<button class="aif-chip aif-srcchip ${!selSrc || selSrc.includes(k) ? "inc" : ""}" data-src="${k}" title="${srcCount.get(k)} 首有这个来源的风格">${esc(label)}<small>${srcCount.get(k)}</small></button>`).join("")
+      + (selSrc ? `<button class="aif-chip" data-src="__all">全部</button>` : "")
+      || '<span class="aif-note">还没有任何风格来源的数据</span>';
     const bgJob = job && job.phase === "slow" && job.uri === uri;
     body.innerHTML = `
       ${bgJob ? `<div class="aif-bg"><p class="aif-note">⏳ 后台补充风格中，可以先用，补完会自动更新：<span>${esc(progMsg)}</span></p><div class="aif-prog"><i style="width:${Math.round(progPct * 100)}%"></i></div><button class="aif-ghost" data-a="bgstop" style="padding:3px 10px;font-size:11px">停止后台补充</button></div>` : ""}
       ${cov.features < cov.total * 0.8 ? `<p class="aif-warn">只有 ${cov.features}/${cov.total} 首拿到了 BPM 等音频数据，按 BPM/能量筛选时没数据的歌会被排除。</p>` : ""}
       ${f.aiPicked ? `<p class="aif-warn">当前包含 AI 挑选结果（${f.aiPicked.size} 首）：${esc(f.aiLabel)} <button class="aif-ghost" data-a="clearai">去掉</button></p>` : ""}
       <div class="aif-sec"><label>风格 <span class="aif-note">点一下 = 包含，右键 = 排除</span></label>
+        <div class="aif-srcrow"><span class="aif-note">来源：</span>${srcChips}</div>
         <div class="aif-row" style="margin-bottom:6px">
           <input class="aif-in w" data-a="gsearch" placeholder="搜索风格，如 house / techno / k-pop" value="${esc(gSearch)}">
         </div>
@@ -1896,6 +1929,23 @@
     body.querySelector('[data-a="artists"]').oninput = (e) => { f.artists = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean); changed(); };
     body.querySelector('[data-a="text"]').oninput = (e) => { f.text = e.target.value.trim(); changed(); };
     body.querySelector('[data-a="bgstop"]')?.addEventListener("click", () => { if (job) job.cancelled = true; });
+    body.querySelectorAll("[data-src]").forEach((el) => {
+      el.onclick = () => {
+        const k = el.dataset.src;
+        const avail = GENRE_SOURCES.map(([x]) => x).filter((x) => a.records.some((r) => r.genreSrc?.[x]));
+        let sel = Array.isArray(settings.genreSources) && settings.genreSources.length ? [...settings.genreSources] : [...avail];
+        if (k === "__all") sel = null;
+        else if (sel.includes(k)) {
+          sel = sel.filter((x) => x !== k);
+          if (!sel.some((x) => avail.includes(x))) { notify("至少要留一个来源", true); return; }
+        } else sel.push(k);
+        if (sel && avail.every((x) => sel.includes(x))) sel = null;
+        settings.genreSources = sel;
+        saveSettings();
+        for (const an of analyses.values()) { an.records.forEach(recomputeGenres); an.facets = facetsOf(an.records); }
+        renderPanel(); apply();
+      };
+    });
     const clearAi = body.querySelector('[data-a="clearai"]');
     if (clearAi) clearAi.onclick = () => { f.aiPicked = null; f.aiLabel = ""; renderPanel(); apply(); };
     foot.querySelector('[data-a="reset"]').onclick = () => { filters.set(uri, emptyFilter()); clearViewFilter(uri); renderPanel(); };
