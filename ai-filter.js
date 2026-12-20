@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.12
+// VERSION: 0.5.13
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.12";
+  const VERSION = "0.5.13";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1546,7 +1546,7 @@
     let text;
     if (tagProvider() === "doubao") {
       try { text = await doubaoAnalyze(user, null, system, { noThinking: settings.doubaoTagNoThinking }); }
-      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
+      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return parseJsonLoose(text).keywords || [];
     }
     return (await geminiGenerate([{ text: user }], {}, system)).keywords || [];
@@ -1557,7 +1557,7 @@
     if (tagProvider() === "doubao") {
       let text;
       try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { noThinking: settings.doubaoTagNoThinking }); }
-      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
+      catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "豆包" });
     }
     const parts = b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text: ctx }] : [{ text: ctx }];
@@ -1831,7 +1831,7 @@
       const text = j.output_text || (j.output || []).flatMap((o) => o.content || []).filter((c) => c.type === "output_text" || c.text).map((c) => c.text).join("\n");
       if (text) return text;
     } catch (e) {
-      if (e.cors || e.status === 401 || e.status === 403 || (noThink && e.status === 400 && /thinking/i.test(String(e.body || "")))) throw e;
+      if (e.cors || e.status === 401 || e.status === 403 || e.status === 429 || (noThink && e.status === 400 && /thinking/i.test(String(e.body || "")))) throw e;
       WARN("豆包 Responses API 失败，改用 Chat API", e);
     }
     // 再用 Chat Completions
@@ -1845,14 +1845,26 @@
     return j.choices?.[0]?.message?.content || "";
   }
 
+  // 从豆包返回里取错误代码
+  function doubaoCode(e) {
+    const body = String(e?.body || "");
+    try { const j = JSON.parse(body); return j?.error?.code || j?.code || j?.ResponseMetadata?.Error?.Code || ""; } catch (_) {}
+    const m = body.match(/"code"\s*:\s*"([^"]+)"/);
+    return m ? m[1] : "";
+  }
+  // 额度类问题：等待没用，需要用户处理
+  const isDoubaoQuotaStop = (code) => /SetLimitExceeded|QuotaExceeded|AccountOverdue|Arrearage|InsufficientBalance|SafeExperience/i.test(code || "");
   function friendlyDoubaoError(e) {
     const body = String(e.body || "");
+    const code = doubaoCode(e);
+    if (/SetLimitExceeded|SafeExperience/i.test(code + body)) return `免费额度用完了，火山方舟的「安心体验」已经自动暂停调用（${code || "SetLimitExceeded"}）。去控制台 →「开通管理」找到这个模型，把「安心体验」关掉才能继续（之后开始扣余额）。`;
+    if (/QuotaExceeded/i.test(code)) return `这个模型的调用额度用完了（${code}），请到火山方舟控制台查看额度或调整限额。`;
     const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
     if (/ModelNotOpen/i.test(body)) return `你的火山方舟账号还没开通模型「${model}」。去火山方舟控制台 →「开通管理」里开通它（或开通别的支持音频理解的豆包模型，再把模型 ID 填到「设置 → 豆包」）。`;
     if (/InvalidEndpointOrModel|ModelNotFound|NotFound/i.test(body)) return `找不到模型「${model}」，请检查「设置 → 豆包」里的模型 ID 或接入点 ID。`;
     if (e.status === 401 || /AuthenticationError|InvalidApiKey/i.test(body)) return "豆包 API Key 无效，请检查「设置 → 豆包」。";
-    if (/AccountOverdue|Arrearage|InsufficientBalance|quota/i.test(body)) return "火山方舟账号余额不足或额度用完了。";
-    if (e.status === 429) return "豆包调用太频繁，过一会儿再试。";
+    if (/AccountOverdue|Arrearage|InsufficientBalance/i.test(code + body)) return "火山方舟账号欠费或余额不足，请先充值。";
+    if (e.status === 429) return `豆包调用太频繁（${code || "429"}），会自动等待后再试。`;
     if (e.cors) return e.message;
     return "豆包分析失败：" + e.message + (body ? `（${body.slice(0, 200)}）` : "");
   }
@@ -2689,15 +2701,26 @@
     tagJob = { cancelled: false, done: 0, total: list.length, msg: "" };
     const job = tagJob;
     rerenderTagTab();
-    let fails = 0;
-    for (const r of list) {
+    let fails = 0, rateWaits = 0;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
       if (job.cancelled) break;
       job.msg = `${r.name}`;
       rerenderTagTab();
-      try { await tagTrack(r.uri); fails = 0; }
+      try { await tagTrack(r.uri); fails = 0; rateWaits = 0; }
       catch (e) {
         WARN("打标签失败", r.name, e);
-        if (e.status === 429 || e.status === 503) { job.msg = e.status === 429 ? "触发频率限制，等 60 秒…" : "Gemini 太忙，等 60 秒…"; rerenderTagTab(); await sleep(60000); }
+        if (isDoubaoQuotaStop(e.code)) { notify("批量打标签停止：" + e.message, true); job.stopReason = e.message; break; }
+        if (e.status === 429 || e.status === 503) {
+          rateWaits++;
+          const wait = Math.min(300, 20 * 2 ** Math.min(rateWaits - 1, 4)); // 20s, 40s, 80s, 160s, 300s
+          job.msg = `${e.status === 429 ? "触发频率限制" : "服务器太忙"}（${e.code || e.status}），等 ${wait} 秒…`;
+          rerenderTagTab();
+          await sleep(wait * 1000);
+          if (rateWaits >= 6) { notify("一直被限流，批量打标签先停下，过一阵再继续：" + e.message, true); break; }
+          i--; // 等完重试这一首
+          continue;
+        }
         if (e.status === 400 || e.status === 401 || e.status === 403 || e.status === 404 || ++fails >= 5) { notify("批量打标签停止：" + e.message, true); break; }
       }
       job.done++;
