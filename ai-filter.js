@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.13
+// VERSION: 0.6.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.13";
+  const VERSION = "0.6.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -72,6 +72,10 @@
     doubaoBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     doubaoViaProxy: false,      // 浏览器直连被拦时，经 Spicetify CORS 代理转发（Key 会经过代理服务器）
     doubaoTagNoThinking: true,  // 打标签时关掉豆包的「深度思考」（思考过程按输出计费，打标签用不上）
+    doubaoTagModel: "",         // 打标签用的豆包模型（空 = 2.1 Lite）
+    doubaoTagEffort: "",        // 打标签开思考时的强度 low/medium/high（空 = 模型默认）
+    doubaoProdModel: "",        // 制作分析用的豆包模型（空 = 2.2 Turbo）
+    doubaoProdEffort: "high",   // 制作分析的思考强度
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
@@ -1545,7 +1549,7 @@
     const user = `已有关键词（不要重复）：${allSceneKeys().map(([k]) => k).join("、")}\n\n场景：\n${scenes.slice(0, 300).join("\n")}`;
     let text;
     if (tagProvider() === "doubao") {
-      try { text = await doubaoAnalyze(user, null, system, { noThinking: settings.doubaoTagNoThinking }); }
+      try { text = await doubaoAnalyze(user, null, system, { model: tagDoubaoModel(), noThinking: true }); }
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return parseJsonLoose(text).keywords || [];
     }
@@ -1556,7 +1560,7 @@
   async function tagWithProvider(ctx, b64, src) {
     if (tagProvider() === "doubao") {
       let text;
-      try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { noThinking: settings.doubaoTagNoThinking }); }
+      try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { model: tagDoubaoModel(), noThinking: settings.doubaoTagNoThinking, effort: settings.doubaoTagEffort }); }
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; err.code = doubaoCode(e); throw err; }
       return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "豆包" });
     }
@@ -1654,6 +1658,7 @@
             method: "POST", headers: { "content-type": "application/json" }, body,
           }, 180000);
           if (model !== first) WARN(`Gemini ${first} 不可用，这次用了备用模型 ${model}`);
+          lastGeminiUsage = { input: j.usageMetadata?.promptTokenCount ?? null, output: (j.usageMetadata?.candidatesTokenCount || 0) + (j.usageMetadata?.thoughtsTokenCount || 0), reasoning: j.usageMetadata?.thoughtsTokenCount ?? null, model };
           return parseJsonLoose((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join(""));
         } catch (e) {
           lastErr = e;
@@ -1666,6 +1671,7 @@
     throw friendlyGeminiError(lastErr);
   }
   const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+  let lastGeminiUsage = null;
   function friendlyGeminiError(e) {
     if (!e) return new Error("Gemini 调用失败");
     const msg = {
@@ -1789,25 +1795,38 @@
     const url = `${base}${path}`;
     return settings.doubaoViaProxy ? viaCorsProxy(url) : url;
   }
-  let doubaoThinkingParamOk = true; // 如果接口不认识 thinking 参数，就不再发送
+  const DOUBAO_LITE = "doubao-seed-2-1-lite-260915";
+  const DOUBAO_T22 = "doubao-seed-2-2-turbo-261215";
+  const tagDoubaoModel = () => (settings.doubaoTagModel || settings.doubaoModel || DOUBAO_LITE).trim();
+  const prodDoubaoModel = () => (settings.doubaoProdModel || DOUBAO_T22).trim();
+  let lastDoubaoUsage = null;
+  const paramOk = { thinking: true, effort: true }; // 接口不认识某个参数时就不再发送
+  // opts: { model, noThinking, effort }
   async function doubaoAnalyze(ctxText, audioB64, system = PROD_SYSTEM, opts = {}) {
-    const noThink = !!opts.noThinking && doubaoThinkingParamOk;
-    try { return await doubaoAnalyzeRaw(ctxText, audioB64, system, noThink); }
-    catch (e) {
-      if (noThink && e.status === 400 && /thinking/i.test(String(e.body || ""))) {
-        doubaoThinkingParamOk = false;
-        WARN("豆包不支持关闭思考参数，改为默认模式");
-        return doubaoAnalyzeRaw(ctxText, audioB64, system, false);
+    const o = {
+      model: (opts.model || prodDoubaoModel()).trim(),
+      noThink: !!opts.noThinking && paramOk.thinking,
+      effort: !opts.noThinking && opts.effort && paramOk.effort ? opts.effort : "",
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await doubaoAnalyzeRaw(ctxText, audioB64, system, o); }
+      catch (e) {
+        e.model = o.model;
+        const body = String(e.body || "");
+        if (e.status === 400 && o.noThink && /thinking/i.test(body)) { paramOk.thinking = false; o.noThink = false; WARN("豆包不支持关闭思考参数，改用默认"); continue; }
+        if (e.status === 400 && o.effort && /reasoning|effort/i.test(body)) { paramOk.effort = false; o.effort = ""; WARN("豆包不支持思考强度参数，改用默认"); continue; }
+        throw e;
       }
-      throw e;
     }
   }
-  async function doubaoAnalyzeRaw(ctxText, audioB64, system, noThink) {
+  async function doubaoAnalyzeRaw(ctxText, audioB64, system, o) {
     const key = settings.doubaoKey.trim();
     if (!key) throw new Error("请先在「设置」里填写豆包（火山方舟）API Key");
-    const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
+    const model = o.model;
     const headers = { "content-type": "application/json", Authorization: `Bearer ${key}` };
     const dataUrl = audioB64 ? `data:audio/mpeg;base64,${audioB64}` : null;
+    const thinkResp = o.noThink ? { thinking: { type: "disabled" } } : o.effort ? { reasoning: { effort: o.effort } } : {};
+    const thinkChat = o.noThink ? { thinking: { type: "disabled" } } : o.effort ? { reasoning_effort: o.effort } : {};
     const call = async (fn) => {
       try { return await fn(); }
       catch (e) {
@@ -1826,12 +1845,15 @@
       content.push({ type: "input_text", text: ctxText });
       const j = await call(() => fetchJson(doubaoUrl("/responses"), {
         method: "POST", headers,
-        body: JSON.stringify({ model, instructions: system, input: [{ role: "user", content }], ...(noThink ? { thinking: { type: "disabled" } } : {}) }),
-      }, 180000));
-      const text = j.output_text || (j.output || []).flatMap((o) => o.content || []).filter((c) => c.type === "output_text" || c.text).map((c) => c.text).join("\n");
-      if (text) return text;
+        body: JSON.stringify({ model, instructions: system, input: [{ role: "user", content }], ...thinkResp }),
+      }, 240000));
+      const text = j.output_text || (j.output || []).filter((x) => x.type === "message" || !x.type).flatMap((x) => x.content || []).filter((c) => c.type === "output_text" || c.type === "text").map((c) => c.text).join("\n");
+      if (text) {
+        lastDoubaoUsage = { input: j.usage?.input_tokens ?? null, output: j.usage?.output_tokens ?? null, reasoning: j.usage?.output_tokens_details?.reasoning_tokens ?? null };
+        return text;
+      }
     } catch (e) {
-      if (e.cors || e.status === 401 || e.status === 403 || e.status === 429 || (noThink && e.status === 400 && /thinking/i.test(String(e.body || "")))) throw e;
+      if (e.cors || e.status === 401 || e.status === 403 || e.status === 404 || e.status === 429 || e.status === 400) throw e;
       WARN("豆包 Responses API 失败，改用 Chat API", e);
     }
     // 再用 Chat Completions
@@ -1840,8 +1862,9 @@
     content.push({ type: "text", text: ctxText });
     const j = await call(() => fetchJson(doubaoUrl("/chat/completions"), {
       method: "POST", headers,
-      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content }], ...(noThink ? { thinking: { type: "disabled" } } : {}) }),
-    }, 180000));
+      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content }], ...thinkChat }),
+    }, 240000));
+    lastDoubaoUsage = { input: j.usage?.prompt_tokens ?? null, output: j.usage?.completion_tokens ?? null, reasoning: j.usage?.completion_tokens_details?.reasoning_tokens ?? null };
     return j.choices?.[0]?.message?.content || "";
   }
 
@@ -1859,7 +1882,7 @@
     const code = doubaoCode(e);
     if (/SetLimitExceeded|SafeExperience/i.test(code + body)) return `免费额度用完了，火山方舟的「安心体验」已经自动暂停调用（${code || "SetLimitExceeded"}）。去控制台 →「开通管理」找到这个模型，把「安心体验」关掉才能继续（之后开始扣余额）。`;
     if (/QuotaExceeded/i.test(code)) return `这个模型的调用额度用完了（${code}），请到火山方舟控制台查看额度或调整限额。`;
-    const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
+    const model = e.model || tagDoubaoModel();
     if (/ModelNotOpen/i.test(body)) return `你的火山方舟账号还没开通模型「${model}」。去火山方舟控制台 →「开通管理」里开通它（或开通别的支持音频理解的豆包模型，再把模型 ID 填到「设置 → 豆包」）。`;
     if (/InvalidEndpointOrModel|ModelNotFound|NotFound/i.test(body)) return `找不到模型「${model}」，请检查「设置 → 豆包」里的模型 ID 或接入点 ID。`;
     if (e.status === 401 || /AuthenticationError|InvalidApiKey/i.test(body)) return "豆包 API Key 无效，请检查「设置 → 豆包」。";
@@ -1894,9 +1917,9 @@
       const purl = info.previewUrl || (await previewFromEmbed(id));
       const b64 = purl ? await fetchAudioBase64(purl) : null;
       onStep(b64 ? "豆包正在听歌并分析…" : "没有试听片段，豆包按歌曲数据分析…");
-      const text = await doubaoAnalyze(b64 ? ctx : ctx + "\n（这次没有音频，请根据你对这首歌/艺人的了解和以上数据分析，并说明是推测）", b64);
+      const text = await doubaoAnalyze(b64 ? ctx : ctx + "\n（这次没有音频，请根据你对这首歌/艺人的了解和以上数据分析，并说明是推测）", b64, PROD_SYSTEM, { model: prodDoubaoModel(), effort: settings.doubaoProdEffort });
       if (!text) throw new Error("豆包没有返回内容");
-      const out = { text, heard: !!b64, model: (settings.doubaoModel || DOUBAO_MODEL_DEFAULT), ts: Date.now() };
+      const out = { text, heard: !!b64, model: prodDoubaoModel(), ts: Date.now() };
       await dbSetMany("tags", [[key, out]]);
       return out;
     })();
@@ -2083,6 +2106,12 @@
   .aif-nb-x:hover{color:#000}
   .aif-sgroup{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px}
   .aif-sgname{flex:0 0 64px;color:#888;font-size:11px;padding-top:5px}
+  .aif-modal{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center}
+  .aif-mbox{background:#181818;color:#fff;border-radius:12px;width:min(1200px,94vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden;font-size:13px}
+  .aif-mctl{padding:10px 14px;border-bottom:1px solid #2a2a2a;display:flex;flex-direction:column;gap:8px}
+  .aif-mgrid{flex:1;overflow:auto;padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;align-items:start}
+  .aif-mcard{background:#202020;border-radius:10px;padding:10px 12px}
+  .aif-mtitle{font-weight:700;margin-bottom:2px}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -2641,6 +2670,9 @@
         ${nowTag.skipped && nowTag.uri === item?.uri && !nowTag.tags ? `<p class="aif-note">这首歌没有收藏（没点赞、也不在你的歌单里），所以没有自动分析。想要的话点下面的「分析这首」。</p>` : ""}
         ${tagCard(nowTag.uri === item?.uri ? nowTag.tags : null)}
       </div>
+      ${isTrackUri(item?.uri) ? `<div class="aif-sec"><span class="aif-lbl">模型对比测试</span>
+        <p class="aif-note">用这首歌的同一段试听，让几个模型同时判断，结果并排显示，帮你选最准的模型。</p>
+        <button class="aif-ghost" data-a="cmp">打开对比测试</button></div>` : ""}
       <div class="aif-sec"><span class="aif-lbl">批量打标签</span>
         ${a ? `<p class="aif-note">${isActive(curFilter()) ? "当前筛选结果" : "整个歌单"}里还有 <b>${untagged.length}</b> 首没有 AI 标签。
           每首调用 1 次 AI（${PROVIDER_NAME[tagProvider()]}），会一首一首慢慢来，遇到频率限制会自动等待。</p>
@@ -2688,6 +2720,7 @@
         rerenderTagTab();
       }
     });
+    body.querySelector('[data-a="cmp"]')?.addEventListener("click", () => openCompare(item.uri, playingName, playingArtist));
     body.querySelector('[data-a="copyprod"]')?.addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(prodState.result.text); notify("已复制"); }
       catch (_) { try { Spicetify.Platform.ClipboardAPI.copy(prodState.result.text); notify("已复制"); } catch (e) { notify("复制失败", true); } }
@@ -2826,6 +2859,152 @@
     }
   } catch (e) { WARN("右键菜单注册失败", e); }
 
+  /* ---------- 模型对比测试 ---------- */
+  const PRICES = { // 元 / 百万 token：非音频输入、音频输入、输出
+    [DOUBAO_LITE]: { in: 0.8, audio: 12, out: 2.7 },
+    [DOUBAO_T22]: { in: 3, audio: 45, out: 15 },
+  };
+  const CMP_CONFIGS = () => [
+    { id: "lite-off", label: "豆包 2.1 Lite · 不思考", prov: "doubao", model: DOUBAO_LITE, noThinking: true, def: true },
+    { id: "lite-on", label: "豆包 2.1 Lite · 思考", prov: "doubao", model: DOUBAO_LITE, effort: "" },
+    { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
+    { id: "t22-low", label: "豆包 2.2 Turbo · 少量思考", prov: "doubao", model: DOUBAO_T22, effort: "low" },
+    { id: "t22-high", label: "豆包 2.2 Turbo · 深度思考", prov: "doubao", model: DOUBAO_T22, effort: "high", def: true },
+    { id: "gemini", label: `Gemini（${settings.audioModel || AUDIO_MODEL_DEFAULT}）`, prov: "gemini", onlyTag: true },
+  ];
+  async function buildTrackContext(uri) {
+    const id = idOf(uri);
+    const info = (await fetchTrackInfo(id)) || {};
+    const rec = findRecord(uri);
+    const f = rec?.f || (await fetchSpotifyFeatures(id));
+    const ctx = [
+      `歌曲：${info.name || rec?.name || ""} — ${(info.artists || []).join(", ") || rec?.artists?.map((a) => a.name).join(", ") || ""}`,
+      info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
+      f?.tempo ? `Spotify 音频数据：BPM ${f.tempo}，调性 ${f.key >= 0 ? PITCH[f.key] + (f.mode === 1 ? " 大调" : " 小调") : "未知"}，能量 ${f.energy}，舞动性 ${f.dance}，情绪值 ${f.valence}，原声度 ${f.acoustic}` : "",
+      rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
+    ].filter(Boolean).join("\n");
+    const purl = info.previewUrl || (await previewFromEmbed(id));
+    const b64 = purl ? await fetchAudioBase64(purl) : null;
+    return { ctx, b64 };
+  }
+  const cmpState = { uri: null, task: "tag", running: false, results: [], picked: null };
+  const cmpModal = document.createElement("div");
+  cmpModal.className = "aif-modal";
+  function openCompare(uri, name, artist) {
+    if (cmpState.uri !== uri) Object.assign(cmpState, { uri, results: [], running: false, name, artist });
+    if (!cmpState.picked) cmpState.picked = new Set(CMP_CONFIGS().filter((c) => c.def).map((c) => c.id));
+    document.body.appendChild(cmpModal);
+    renderCompare();
+  }
+  function usageText(u, model) {
+    if (!u || u.input == null) return "";
+    const p = PRICES[model];
+    const cost = p ? ((u.input * p.audio + (u.output || 0) * p.out) / 1e6) : null;
+    return `输入 ${u.input} · 输出 ${u.output}${u.reasoning ? `（思考 ${u.reasoning}）` : ""} token${cost != null ? ` · 最多约 ${cost.toFixed(4)} 元` : ""}`;
+  }
+  function renderCompare() {
+    const confs = CMP_CONFIGS().filter((c) => !(cmpState.task === "prod" && c.onlyTag));
+    const hasDoubao = !!settings.doubaoKey.trim(), hasGemini = !!geminiAudioKey();
+    cmpModal.innerHTML = `
+      <div class="aif-mbox">
+        <div class="aif-head"><h3>模型对比测试 · ${esc(cmpState.name || "")} <span class="aif-note">${esc(cmpState.artist || "")}</span></h3><button class="aif-x" data-a="mclose">×</button></div>
+        <div class="aif-mctl">
+          <div class="aif-row"><span class="aif-note">测试内容</span>
+            <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音乐制作分析</option></select></div>
+          <div class="aif-chips" style="max-height:none">${confs.map((c) => {
+            const ok = c.prov === "gemini" ? hasGemini : hasDoubao;
+            return `<label class="aif-chip ${cmpState.picked.has(c.id) && ok ? "inc" : ""}" style="${ok ? "" : "opacity:.4"}"><input type="checkbox" data-c="${c.id}" ${cmpState.picked.has(c.id) && ok ? "checked" : ""} ${ok ? "" : "disabled"} style="display:none">${esc(c.label)}</label>`;
+          }).join("")}</div>
+          <p class="aif-note">每个模型都会实际调用一次并计费（深度思考的 2.2 Turbo 最贵，一次约几分钱到一毛多）。豆包模型要先在火山方舟开通。</p>
+          <button class="aif-go" data-a="mrun" ${cmpState.running ? "disabled" : ""}>${cmpState.running ? "测试中…" : "开始测试"}</button>
+        </div>
+        <div class="aif-mgrid">${cmpState.results.map((r) => `
+          <div class="aif-mcard">
+            <div class="aif-mtitle">${esc(r.conf.label)}</div>
+            <div class="aif-note">${r.status === "busy" ? "⏳ 分析中…" : r.error ? "" : `${(r.ms / 1000).toFixed(1)} 秒 · ${esc(usageText(r.usage, r.conf.model))}`}</div>
+            ${r.error ? `<p class="aif-warn">${esc(r.error)}</p>` : ""}
+            ${r.tags ? tagCard(r.tags) : ""}
+            ${r.text ? `<div class="aif-md">${mdToHtml(r.text)}</div>` : ""}
+            ${r.status === "done" && !r.error ? `<div class="aif-row" style="margin-top:6px">
+              ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>`}
+            </div>` : ""}
+          </div>`).join("")}</div>
+      </div>`;
+    cmpModal.querySelector('[data-a="mclose"]').onclick = () => cmpModal.remove();
+    cmpModal.onclick = (e) => { if (e.target === cmpModal) cmpModal.remove(); };
+    cmpModal.querySelector('[data-a="mtask"]').onchange = (e) => { cmpState.task = e.target.value; cmpState.results = []; renderCompare(); };
+    cmpModal.querySelectorAll("label.aif-chip").forEach((lab) => {
+      lab.onclick = (e) => {
+        e.preventDefault();
+        const inp = lab.querySelector("input");
+        if (inp.disabled) return;
+        const id = inp.dataset.c;
+        if (cmpState.picked.has(id)) cmpState.picked.delete(id); else cmpState.picked.add(id);
+        renderCompare();
+      };
+    });
+    cmpModal.querySelector('[data-a="mrun"]').onclick = runCompare;
+    cmpModal.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => {
+      const c = CMP_CONFIGS().find((x) => x.id === b.dataset.use);
+      if (c.prov === "gemini") settings.tagProvider = "gemini";
+      else Object.assign(settings, { tagProvider: "doubao", doubaoTagModel: c.model, doubaoTagNoThinking: !!c.noThinking, doubaoTagEffort: c.effort || "" });
+      saveSettings(); notify(`打标签改用：${c.label}`);
+    }));
+    cmpModal.querySelectorAll("[data-useprod]").forEach((b) => (b.onclick = () => {
+      const c = CMP_CONFIGS().find((x) => x.id === b.dataset.useprod);
+      Object.assign(settings, { doubaoProdModel: c.model, doubaoProdEffort: c.noThinking ? "" : (c.effort || "") });
+      saveSettings(); notify(`制作分析改用：${c.label}`);
+    }));
+    cmpModal.querySelectorAll("[data-save]").forEach((b) => (b.onclick = async () => {
+      const r = cmpState.results.find((x) => x.conf.id === b.dataset.save);
+      const tags = { ...r.tags, by: r.conf.label };
+      await dbSetMany("tags", [[idOf(cmpState.uri), tags]]);
+      learnSceneKeys(tags.sceneKeys);
+      applyTagsToAnalyses(cmpState.uri, tags);
+      if (nowTag.uri === cmpState.uri) nowTag.tags = tags;
+      rerenderTagTab();
+      notify("已把这组标签存为这首歌的标签");
+    }));
+  }
+  async function runCompare() {
+    if (cmpState.running) return;
+    const confs = CMP_CONFIGS().filter((c) => cmpState.picked.has(c.id) && !(cmpState.task === "prod" && c.onlyTag))
+      .filter((c) => (c.prov === "gemini" ? geminiAudioKey() : settings.doubaoKey.trim()));
+    if (!confs.length) { notify("先选至少一个模型", true); return; }
+    cmpState.running = true;
+    cmpState.results = confs.map((conf) => ({ conf, status: "busy" }));
+    renderCompare();
+    let prep;
+    try { prep = await buildTrackContext(cmpState.uri); }
+    catch (e) { notify("读取歌曲信息失败：" + e.message, true); cmpState.running = false; renderCompare(); return; }
+    if (!prep.b64) notify("这首歌没有试听片段，各模型只能按歌曲信息推测", true);
+    // 依次调用，避免同时打太多请求被限流
+    for (const r of cmpState.results) {
+      const t0 = Date.now();
+      try {
+        if (r.conf.prov === "gemini") {
+          const parts = prep.b64 ? [{ inline_data: { mime_type: "audio/mpeg", data: prep.b64 } }, { text: prep.ctx }] : [{ text: prep.ctx }];
+          r.tags = Object.assign(cleanTags(await geminiGenerate(parts), prep.b64 ? "preview" : "guess"), { by: "Gemini" });
+          r.usage = lastGeminiUsage;
+        } else {
+          const sys = cmpState.task === "tag" ? TAG_SYSTEM : PROD_SYSTEM;
+          lastDoubaoUsage = null;
+          const text = await doubaoAnalyze(prep.ctx, prep.b64, sys, { model: r.conf.model, noThinking: !!r.conf.noThinking, effort: r.conf.effort });
+          if (cmpState.task === "tag") r.tags = Object.assign(cleanTags(parseJsonLoose(text), prep.b64 ? "preview" : "guess"), { by: r.conf.label });
+          else r.text = text;
+          r.usage = lastDoubaoUsage;
+        }
+      } catch (e) {
+        r.error = e.model ? friendlyDoubaoError(e) : e.message;
+      }
+      r.ms = Date.now() - t0;
+      r.status = "done";
+      if (cmpModal.isConnected) renderCompare();
+    }
+    cmpState.running = false;
+    if (cmpModal.isConnected) renderCompare();
+  }
+
   function renderRec(body, foot, uri, a) {
     const f = curFilter();
     const filtered = isActive(f) ? a.records.filter((r) => matches(r, f)) : a.records;
@@ -2940,7 +3119,15 @@
       </div>
       <div class="aif-sec"><span class="aif-lbl">豆包（火山方舟）· 音乐制作分析</span>
         <input class="aif-in w" data-k="doubaoKey" type="password" placeholder="火山方舟 API Key（console.volcengine.com/ark 创建）" value="${esc(settings.doubaoKey)}" style="margin-bottom:6px">
-        <input class="aif-in w" data-k="doubaoModel" placeholder="模型 ID 或接入点 ep-xxxx（留空默认 ${DOUBAO_MODEL_DEFAULT}，需支持音频理解）" value="${esc(settings.doubaoModel)}" style="margin-bottom:6px">
+        <div class="aif-lbl" style="margin-top:4px">打标签用的模型</div>
+        <input class="aif-in w" data-k="doubaoTagModel" placeholder="留空默认 ${DOUBAO_LITE}（便宜，适合批量）" value="${esc(settings.doubaoTagModel || settings.doubaoModel || "")}" style="margin-bottom:6px">
+        <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">打标签开思考时的强度</span>
+          <select class="aif-in" data-sel-k="doubaoTagEffort">${["", "low", "medium", "high"].map((v) => `<option value="${v}" ${settings.doubaoTagEffort === v ? "selected" : ""}>${{ "": "模型默认", low: "低", medium: "中", high: "高" }[v]}</option>`).join("")}</select></div>
+        <div class="aif-lbl">制作分析用的模型</div>
+        <input class="aif-in w" data-k="doubaoProdModel" placeholder="留空默认 ${DOUBAO_T22}（更准，贵一些）" value="${esc(settings.doubaoProdModel)}" style="margin-bottom:6px">
+        <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">制作分析的思考强度</span>
+          <select class="aif-in" data-sel-k="doubaoProdEffort">${["", "low", "medium", "high"].map((v) => `<option value="${v}" ${settings.doubaoProdEffort === v ? "selected" : ""}>${{ "": "模型默认", low: "低", medium: "中", high: "高" }[v]}</option>`).join("")}</select></div>
+        <p class="aif-note">模型都要先在火山方舟「开通管理」里开通，并关掉「安心体验」。不知道选哪个，可以在「正在听」页用「模型对比测试」。</p>
         <input class="aif-in w" data-k="doubaoBaseUrl" placeholder="接口地址" value="${esc(settings.doubaoBaseUrl)}" style="margin-bottom:6px">
         <label class="aif-chk"><input type="checkbox" data-s="doubaoTagNoThinking" ${settings.doubaoTagNoThinking ? "checked" : ""}>打标签时关掉豆包的「深度思考」（省钱、更快；制作分析不受影响）</label>
         <label class="aif-chk"><input type="checkbox" data-s="doubaoViaProxy" ${settings.doubaoViaProxy ? "checked" : ""}>经 Spicetify CORS 代理转发（只在直连被拦时打开；打开后 Key 会经过代理服务器）</label>
@@ -2981,6 +3168,7 @@
     };
     body.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { settings[el.dataset.s] = el.checked; saveSettings(); }));
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
+    body.querySelectorAll("select[data-sel-k]").forEach((el) => (el.onchange = () => { settings[el.dataset.selK] = el.value; saveSettings(); }));
     body.querySelectorAll("[data-n]").forEach((el) => (el.oninput = () => { const v = parseInt(el.value, 10); if (v > 0) { settings[el.dataset.n] = v; saveSettings(); } }));
     body.querySelector('select[data-k="aiProvider"]').onchange = (e) => { settings.aiProvider = e.target.value; settings.aiModel = ""; saveSettings(); renderPanel(); };
     foot.querySelector('[data-a="clr"]').onclick = async () => { await dbClear(); analyses.clear(); notify("缓存已清空"); };
