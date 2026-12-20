@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.2
+// VERSION: 0.9.3
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.2";
+  const VERSION = "0.9.3";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -66,7 +66,9 @@
     youtubeKey: "",             // YouTube Data API Key（试听片段拿不到时去 YouTube 找）
     tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
     genreSources: null,         // 风格列表只用哪些来源（null = 全部）
-    moodSources: null,          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
+    moodSources: null,
+    showDateColumn: true,       // 歌单列表加「发行日期」列
+    showNpInfo: true,           // 播放栏显示 发行日期 · BPM · 能量 + 风格          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
     // 豆包（火山方舟）音乐制作分析
     doubaoKey: "",
     doubaoModel: "",
@@ -151,6 +153,16 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const idOf = (uri) => (typeof uri === "string" ? uri.split(":").pop() : "");
   const isTrackUri = (uri) => typeof uri === "string" && uri.startsWith("spotify:track:");
+  const isLocalUri = (uri) => typeof uri === "string" && uri.startsWith("spotify:local:");
+  const isTaggable = (uri) => isTrackUri(uri) || isLocalUri(uri);
+  // 标签存储的键：Spotify 歌用歌曲 ID，本地歌用完整的 local 地址
+  const tagKeyOf = (uri) => (isTrackUri(uri) ? uri.split(":")[2] : uri);
+  // spotify:local:艺人:专辑:歌名:秒数（URL 编码，空格是 +）
+  function parseLocalUri(uri) {
+    const dec = (x) => { try { return decodeURIComponent(String(x || "").replace(/\+/g, " ")); } catch (_) { return String(x || ""); } };
+    const parts = uri.split(":");
+    return { artist: dec(parts[2]), album: dec(parts[3]), title: dec(parts[4]), durationMs: (Number(parts[5]) || 0) * 1000 };
+  }
   const isPlaylistUri = (uri) => typeof uri === "string" && /^spotify:(user:[^:]+:)?playlist:/.test(uri);
   const B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   function base62ToHex(s) {
@@ -1272,12 +1284,39 @@
     return st.cache.get(k);
   }
 
+  // 按发行日期排序（只改显示顺序，不改歌单本身）：playlistUri -> { dir: "desc"|"asc", cache: Map }
+  const viewSorts = new Map();
+  const viewLast = new Map(); // 最近一次显示出来的完整列表，播放时按这个顺序
+  const relDates = new Map(); // trackUri -> "YYYY-MM-DD"
+  const hasView = (u) => viewFilters.has(u) || viewSorts.has(u);
+  function dateOf(uri) {
+    if (relDates.has(uri)) return relDates.get(uri);
+    for (const a of analyses.values()) { const r = a.records.find((x) => x.uri === uri); if (r?.meta?.date) { relDates.set(uri, r.meta.date); return r.meta.date; } }
+    return null;
+  }
+  async function viewItems(uri, options) {
+    let items;
+    if (viewFilters.has(uri)) items = await filteredItems(uri, options);
+    else {
+      const so = viewSorts.get(uri);
+      const k = optKey(options);
+      if (!so.cache.has(k)) so.cache.set(k, await fetchAllRaw(uri, options));
+      items = so.cache.get(k);
+    }
+    const so = viewSorts.get(uri);
+    if (so) {
+      const key = (it) => dateOf(it.uri) || "";
+      items = [...items].sort((x, y) => { const a = key(x), b = key(y); if (!a && !b) return 0; if (!a) return 1; if (!b) return -1; return so.dir === "asc" ? a.localeCompare(b) : b.localeCompare(a); });
+    }
+    if (!options || !options.offset) viewLast.set(uri, items);
+    return items;
+  }
   function installHooks() {
     if (!PlaylistAPI.getContents.__aif) {
     PlaylistAPI.getContents = traced("接管：读歌单", async function (uri, options) {
-      if (typeof uri === "string" && viewFilters.has(canon(uri))) {
+      if (typeof uri === "string" && hasView(canon(uri))) {
         try {
-          const items = await filteredItems(canon(uri), options);
+          const items = await viewItems(canon(uri), options);
           const offset = typeof options?.offset === "number" ? options.offset : 0;
           const limit = typeof options?.limit === "number" ? options.limit : items.length;
           return { items: items.slice(offset, offset + limit), totalLength: items.length, unfilteredTotalLength: items.length, offset, limit };
@@ -1292,9 +1331,9 @@
     if (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) {
       PlaylistAPI.getPlaylist = traced("接管：读歌单信息", async function (uri, metaOpts, contentsOpts) {
         const res = await prevGetPlaylist(uri, metaOpts, contentsOpts);
-        if (res?.contents && typeof uri === "string" && viewFilters.has(canon(uri))) {
+        if (res?.contents && typeof uri === "string" && hasView(canon(uri))) {
           try {
-            const items = await filteredItems(canon(uri), contentsOpts);
+            const items = await viewItems(canon(uri), contentsOpts);
             const offset = typeof contentsOpts?.offset === "number" ? contentsOpts.offset : 0;
             const limit = typeof contentsOpts?.limit === "number" ? contentsOpts.limit : items.length;
             return { ...res, contents: { ...res.contents, items: items.slice(offset, offset + limit), totalLength: items.length, unfilteredTotalLength: items.length, offset, limit } };
@@ -1309,9 +1348,8 @@
     if (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif) {
       Platform.PlayerAPI.play = traced("接管：播放", async function (context, origin, options) {
         const ctxUri = typeof context === "string" ? context : context?.uri;
-        if (typeof ctxUri === "string" && viewFilters.has(canon(ctxUri)) && !(typeof context === "object" && context?.pages)) {
-          const st = viewFilters.get(canon(ctxUri));
-          const items = st.cache.get(st.lastKey) || st.cache.get("");
+        if (typeof ctxUri === "string" && hasView(canon(ctxUri)) && !(typeof context === "object" && context?.pages)) {
+          const items = viewLast.get(canon(ctxUri));
           if (items?.length) {
             const ctx = typeof context === "string" ? { uri: ctxUri } : { ...context };
             delete ctx.playlistQueryOptions;
@@ -1337,7 +1375,7 @@
   // 其他插件（比如 Sort-Play）后加载时会把这些接管覆盖掉：有筛选生效时定时检查，被盖掉就重新接上
   let retakes = 0, retakeWin = Date.now();
   setInterval(() => {
-    if (!viewFilters.size) return;
+    if (!viewFilters.size && !viewSorts.size) return;
     if (Date.now() - retakeWin > 60000) { retakes = 0; retakeWin = Date.now(); }
     if (retakes >= 5) return; // 一分钟内被覆盖太多次，说明在和别的插件抢，先不抢了
     if (!PlaylistAPI.getContents.__aif || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
@@ -1351,8 +1389,8 @@
   async function playFiltered(uri, shuffle = false) {
     const st = viewFilters.get(uri);
     if (!st) { notify("当前没有生效的筛选", true); return; }
-    let items = st.cache.get("");
-    if (!items) { try { items = await filteredItems(uri, undefined); } catch (_) { items = []; } }
+    let items = null;
+    try { items = await viewItems(uri, undefined); } catch (_) { items = st.cache.get("") || []; }
     if (!items.length) { notify("筛选结果是空的", true); return; }
     const list = items.map((t) => ({ uri: t.uri, uid: t.uid ?? "" }));
     let order = list;
@@ -1846,19 +1884,40 @@
   // 给一首歌打标签。返回 tags；会写缓存并更新已分析的歌单
   const tagInflight = new Map();
   async function tagTrack(uri, { force = false, onStep = () => {} } = {}) {
-    if (!isTrackUri(uri)) throw new Error("只能分析 Spotify 歌曲");
-    const id = idOf(uri);
+    if (!isTaggable(uri)) throw new Error("这不是歌曲，没法分析");
+    const key = tagKeyOf(uri);
     if (!force) {
-      const c = (await dbGetMany("tags", [id])).get(id);
+      const c = (await dbGetMany("tags", [key])).get(key);
       if (c) return c;
     }
     if (tagInflight.has(uri)) return tagInflight.get(uri);
     const p = (async () => {
-      const info = (await fetchTrackInfo(id)) || {};
+      // 本地歌：Spotify 没有它的试听，先按歌名+艺人去 Spotify 曲库找同一首歌，借用那首的试听片段和数据
+      let id = isTrackUri(uri) ? idOf(uri) : null, localInfo = null, matched = null;
+      if (isLocalUri(uri)) {
+        const it = Spicetify.Player?.data?.item?.uri === uri ? Spicetify.Player.data.item : null;
+        const lp = parseLocalUri(uri);
+        const arts = (it?.artists || []).map((a) => a.name).filter(Boolean);
+        localInfo = {
+          name: it?.name || it?.metadata?.title || lp.title,
+          artists: arts.length ? arts : [it?.metadata?.artist_name || lp.artist].filter(Boolean),
+          album: it?.album?.name || it?.metadata?.album_title || lp.album,
+          durationMs: lp.durationMs,
+        };
+        onStep("本地歌曲：去 Spotify 曲库找同一首歌…");
+        const cleanT = (t) => String(t || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|- .*$|feat\..*$/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
+        try {
+          const hit = localInfo.name ? await searchTrack(localInfo.artists[0] || "", localInfo.name) : null;
+          const a = cleanT(hit?.name), b = cleanT(localInfo.name);
+          if (hit?.uri && isTrackUri(hit.uri) && a && b && (a.includes(b) || b.includes(a))) { matched = hit; id = idOf(hit.uri); }
+        } catch (_) {}
+      }
+      const info = { ...(localInfo || {}), ...((id && (await fetchTrackInfo(id))) || {}) };
+      if (localInfo) info.name = localInfo.name;
       const rec = findRecord(uri);
-      const f = rec?.f || (await fetchSpotifyFeatures(id));
+      const f = rec?.f || (id ? await fetchSpotifyFeatures(id) : null);
       const ctx = [
-        `歌曲：${info.name || rec?.name || ""} — ${(info.artists || rec?.artists?.map((a) => a.name) || []).join(", ")}`,
+        `歌曲：${info.name || rec?.name || ""} — ${(info.artists || rec?.artists?.map((a) => a.name) || []).join(", ")}${localInfo ? "（用户电脑里的本地音乐文件）" : ""}`,
         info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
         f?.tempo ? `BPM ${f.tempo}，能量 ${f.energy}，情绪值 ${f.valence}，舞动性 ${f.dance}，原声度 ${f.acoustic}${camelotOf(f) ? `，调性 ${camelotOf(f)}` : ""}` : "",
         rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
@@ -1866,7 +1925,7 @@
       let tags = null;
 
       onStep("找 30 秒试听片段…");
-      const purl = info.previewUrl || (await previewFromEmbed(id));
+      const purl = info.previewUrl || (id ? await previewFromEmbed(id) : null);
       const b64 = purl ? await fetchAudioBase64(purl) : null;
       const ctxE = ctx;
       if (b64) {
@@ -1892,8 +1951,9 @@
         onStep("拿不到音频，按歌曲信息推测…");
         tags = await tagWithProvider(ctxE + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）", null, "guess");
       }
-      if (!tags) throw new Error("没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
-      await dbSetMany("tags", [[id, tags]]);
+      if (!tags) throw new Error(localInfo ? "本地歌曲在 Spotify 曲库里没找到同一首，也没有其他音频来源（可以在设置里填 YouTube Key，或打开「推测」）" : "没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
+      if (matched) tags.matched = { uri: matched.uri, name: matched.name, artists: (matched.artists || []).map((a) => a.name).join(", ") };
+      await dbSetMany("tags", [[key, tags]]);
       const added = learnSceneKeys(tags.sceneKeys);
       if (added.length) LOG("学到新场景关键词：", added.join("、"));
       applyTagsToAnalyses(uri, tags);
@@ -2780,16 +2840,17 @@
       ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
       ${tags.instruments?.length ? `<div class="aif-lbl">音色 / 乐器</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.instruments)}</div>` : ""}
       <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || "", tags.by || ""].filter(Boolean).join(" · "))}
-        ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}</p>`;
+        ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}
+        ${tags.matched ? `<br>本地歌曲，借用了 Spotify 上「${esc(tags.matched.name)} — ${esc(tags.matched.artists)}」的试听片段` : ""}</p>`;
   }
 
   async function refreshNowTag() {
     const item = Spicetify.Player?.data?.item;
     const uri = item?.uri;
-    if (!isTrackUri(uri)) { Object.assign(nowTag, { uri: uri || null, tags: null, status: "", error: "" }); return; }
+    if (!isTaggable(uri)) { Object.assign(nowTag, { uri: uri || null, tags: null, status: "", error: "" }); return; }
     if (nowTag.uri !== uri) {
       Object.assign(nowTag, { uri, tags: null, status: "", error: "", skipped: false, pendingUntil: 0 });
-      nowTag.tags = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri)) || null;
+      nowTag.tags = (await dbGetMany("tags", [tagKeyOf(uri)])).get(tagKeyOf(uri)) || null;
     }
   }
   async function runNowTag(force) {
@@ -2835,7 +2896,7 @@
   }
   function renderNowBar() {
     const uri = Spicetify.Player?.data?.item?.uri;
-    if (!settings.showNowBar || !isTrackUri(uri)) { nowBar.remove(); return; }
+    if (!settings.showNowBar || !isTaggable(uri)) { nowBar.remove(); return; }
     const mine = nowTag.uri === uri;
     const t = mine ? nowTag.tags : null;
     let html = "";
@@ -2875,7 +2936,7 @@
     const playingName = item?.name || meta.title || "";
     const playingArtist = (item?.artists || []).map((x) => x.name).join(", ") || meta.artist_name || "";
     const img = item?.images?.[0]?.url || meta.image_url || "";
-    if (isTrackUri(item?.uri) && item.uri !== nowTag.uri) refreshNowTag().then(() => { if (nowTag.uri === item.uri) rerenderTagTab(); });
+    if (isTaggable(item?.uri) && item.uri !== nowTag.uri) refreshNowTag().then(() => { if (nowTag.uri === item.uri) rerenderTagTab(); });
     const scopeList = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records) : [];
     const untagged = scopeList.filter((r) => !r.aiTags);
     const curId = currentTagModelId();
@@ -2891,7 +2952,7 @@
           <option value="openai" ${settings.tagProvider === "openai" ? "selected" : ""}>OpenAI</option>
         </select><span class="aif-note">当前：${PROVIDER_NAME[tagProvider()]}</span></div>
       <div class="aif-sec"><span class="aif-lbl">正在播放</span>
-        ${isTrackUri(item?.uri) ? `<div class="aif-track" style="border:0">
+        ${isTaggable(item?.uri) ? `<div class="aif-track" style="border:0">
           ${img ? `<img src="${esc(img.replace("spotify:image:", "https://i.scdn.co/image/"))}">` : "<img>"}
           <div class="t"><div>${esc(playingName)}</div><div class="s">${esc(playingArtist)}</div></div></div>` : `<p class="aif-note">现在没有在播放歌曲。</p>`}
         ${nowTag.status === "busy" ? `<p class="aif-note">⏳ ${esc(nowTag.step || "分析中…")}</p>` : ""}
@@ -2943,7 +3004,7 @@
       });
     }
     foot.innerHTML = `
-      <button class="aif-go" data-a="now" ${!hasKey || !isTrackUri(item?.uri) || nowTag.status === "busy" ? "disabled" : ""}>${nowTag.tags && nowTag.uri === item?.uri ? "重新分析这首" : "分析这首"}</button>
+      <button class="aif-go" data-a="now" ${!hasKey || !isTaggable(item?.uri) || nowTag.status === "busy" ? "disabled" : ""}>${nowTag.tags && nowTag.uri === item?.uri ? "重新分析这首" : "分析这首"}</button>
       ${a ? (tagJob ? `<button class="aif-ghost" data-a="stop">停止批量</button>` : `<button class="aif-ghost" data-a="batch" ${!hasKey || !untagged.length ? "disabled" : ""}>批量打标签（${untagged.length}）</button>`) : ""}`;
     body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
     body.querySelector('[data-a="prov"]').onchange = (e) => { settings.tagProvider = e.target.value; saveSettings(); renderPanel(); };
@@ -3057,16 +3118,16 @@
   function onSongChange() {
     clearTimeout(autoTimer);
     const uri = Spicetify.Player?.data?.item?.uri;
-    const willAuto = settings.autoTagPlaying && tagReady() && isTrackUri(uri);
+    const willAuto = settings.autoTagPlaying && tagReady() && isTaggable(uri);
     refreshNowTag().then(() => { if (willAuto && nowTag.uri === uri && !nowTag.tags) nowTag.pendingUntil = Date.now() + settings.autoTagAfterSec * 1000; rerenderTagTab(); });
     renderNowBar();
     if (!willAuto) return;
     autoTimer = setTimeout(async () => {
       if (nowTag.uri === uri) nowTag.pendingUntil = 0;
       if (Spicetify.Player?.data?.item?.uri !== uri) return;
-      const cached = (await dbGetMany("tags", [idOf(uri)])).get(idOf(uri));
+      const cached = (await dbGetMany("tags", [tagKeyOf(uri)])).get(tagKeyOf(uri));
       if (cached) return;
-      if (settings.autoTagOnlySaved && !(await isSavedTrack(uri))) {
+      if (settings.autoTagOnlySaved && !isLocalUri(uri) && !(await isSavedTrack(uri))) {
         if (nowTag.uri === uri) { nowTag.skipped = true; }
         rerenderTagTab();
         return;
@@ -3085,7 +3146,7 @@
       new Spicetify.ContextMenu.Item(
         "AI 听歌打标签",
         async (uris) => {
-          const list = uris.filter(isTrackUri);
+          const list = uris.filter(isTaggable);
           notify(`开始分析 ${list.length} 首…`);
           let ok = 0;
           for (const u of list) {
@@ -3098,7 +3159,7 @@
           if (list.length > 1) notify(`分析完成 ${ok}/${list.length} 首`);
           rerenderTagTab();
         },
-        (uris) => uris.length > 0 && uris.every(isTrackUri),
+        (uris) => uris.length > 0 && uris.every(isTaggable),
       ).register();
       new Spicetify.ContextMenu.Item(
         "AI 制作分析",
@@ -3358,7 +3419,10 @@
   }
   function renderSettings(body, foot) {
     const src = (k, title, desc) => `<div class="aif-src"><label class="aif-chk"><input type="checkbox" data-s="${k}" ${settings[k] ? "checked" : ""}><b>${title}</b></label><div class="d">${desc}</div></div>`;
-    body.innerHTML = diagHtml() + `
+    body.innerHTML = `<div class="aif-sec"><span class="aif-lbl">列表和播放栏</span>
+        <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表加「发行日期」列（点表头按发行日期排序：新→旧→旧→新→原顺序）</label>
+        <label class="aif-chk"><input type="checkbox" data-s="showNpInfo" ${settings.showNpInfo ? "checked" : ""}>播放栏歌名旁显示 发行日期 · BPM · 能量，下方显示风格</label>
+      </div>` + diagHtml() + `
       <div class="aif-sec"><span class="aif-lbl">音频数据（BPM / 能量 / 情绪 / 人声 / 调性）</span>
         ${src("srcSpotifyFeatures", "Spotify 音频特征", "客户端内部接口，最全最准，不需要 Key。")}
         ${src("srcReccoBeats", "ReccoBeats（补漏）", "Spotify 拿不到的歌用它补，免费、不需要 Key。")}
@@ -3452,7 +3516,11 @@
       };
       inp.click();
     };
-    body.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { settings[el.dataset.s] = el.checked; saveSettings(); }));
+    body.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => {
+      settings[el.dataset.s] = el.checked; saveSettings();
+      if (el.dataset.s === "showDateColumn") scheduleCols();
+      if (el.dataset.s === "showNpInfo") renderNpInfo();
+    }));
     body.querySelector('[data-a="copydiag"]')?.addEventListener("click", () => {
       const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
       try { Spicetify.copyToClipboard ? Spicetify.copyToClipboard(txt) : navigator.clipboard.writeText(txt); notify("已复制，粘贴给 Claude 就行"); } catch (_) { notify("复制失败", true); }
@@ -3499,6 +3567,205 @@
   } catch (e) { WARN("播放栏按钮添加失败", e); }
 
   // 方便调试：在 DevTools 里用 window.AIFilter 查看
+
+  /* ------------------------------------------------------------------ *
+   * 歌单列表：加「发行日期」列（可点表头排序）；播放栏：歌名旁显示 发行日期 · BPM · 能量，下方显示风格
+   * ------------------------------------------------------------------ */
+  const extraCss = document.createElement("style");
+  extraCss.textContent = `
+  div[data-aif-grid] .main-trackList-trackListHeaderRow,div[data-aif-grid] .main-trackList-trackListRow,
+  div[data-aif-grid] [role="row"]:has(>[role="columnheader"]),div[data-aif-grid] [role="row"]>div:has(>[role="gridcell"]),div[data-aif-grid] [role="row"]:has(>[role="gridcell"]){grid-template-columns:var(--aif-grid)!important}
+  div[data-aif-grid] .main-trackList-rowSectionEnd{grid-column:last!important}
+  .aif-col{display:flex;align-items:center;min-width:0;color:var(--text-subdued,#b3b3b3);font-size:14px;white-space:nowrap;overflow:hidden}
+  .aif-colh{cursor:pointer;user-select:none;gap:4px}
+  .aif-colh:hover{color:var(--text-base,#fff)}
+  .aif-colh.on{color:#1ed760}
+  .aif-np{display:inline-flex;align-items:center;gap:6px;margin-left:8px;color:var(--text-subdued,#b3b3b3);font-size:12px;white-space:nowrap;flex-shrink:0;order:10}
+  .aif-npg{grid-column:1/-1;font-size:12px;color:var(--text-subdued,#b3b3b3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;margin-top:2px}`;
+  document.head.appendChild(extraCss);
+
+  // 拿日期：先用已分析的数据，没有就逐首向 Spotify 要（有缓存、限速）
+  const dateWaiters = new Set(); let dateQueue = []; let dateBusy = false;
+  function needDate(uri) {
+    if (!isTrackUri(uri) || dateOf(uri) !== null || dateWaiters.has(uri)) return;
+    dateWaiters.add(uri); dateQueue.push(uri);
+    if (!dateBusy) drainDates();
+  }
+  async function drainDates() {
+    dateBusy = true;
+    try {
+      while (dateQueue.length) {
+        const batch = dateQueue.splice(0, 8);
+        const cached = await dbGetMany("tracks", batch.map(idOf));
+        await pool(batch, 4, async (u) => {
+          const c = cached.get(idOf(u));
+          let d = c?.meta?.date || null;
+          if (!d) { try { d = (await fetchTrackMeta(idOf(u)))?.date || ""; } catch (_) { d = ""; } }
+          relDates.set(u, d || "");
+        });
+        scheduleCols();
+      }
+    } finally { dateBusy = false; }
+  }
+  function rowUri(row) {
+    const a = row.querySelector('a[href*="/track/"]');
+    const m = a?.getAttribute("href")?.match(/\/track\/([A-Za-z0-9]+)/);
+    if (m) return `spotify:track:${m[1]}`;
+    try {
+      const fk = Object.keys(row).find((k) => k.startsWith("__reactFiber$"));
+      let f = fk ? row[fk] : null;
+      for (let d = 0; f && d < 8; d++, f = f.return) {
+        const pr = f.memoizedProps || {};
+        const u = pr.uri || pr.item?.uri || pr.track?.uri || pr.value?.item?.uri;
+        if (typeof u === "string" && (u.startsWith("spotify:track:") || u.startsWith("spotify:local:"))) return u;
+      }
+    } catch (_) {}
+    return null;
+  }
+  const fmtDate = (d) => d || "";
+  let colsQueued = false;
+  function scheduleCols() { if (colsQueued) return; colsQueued = true; (window.requestAnimationFrame || ((f) => setTimeout(f, 16)))(() => { colsQueued = false; try { applyCols(); } catch (e) { WARN("发行日期列出错", e); } }); }
+  function applyCols() {
+    const uri = currentUri();
+    const grid = document.querySelector('.main-view-container .main-trackList-indexable, .main-view-container [role="grid"][aria-colcount]');
+    if (!grid) return;
+    if (!uri || !settings.showDateColumn) {
+      if (grid.hasAttribute("data-aif-grid")) { grid.removeAttribute("data-aif-grid"); grid.querySelectorAll(".aif-col").forEach((el) => el.remove()); }
+      return;
+    }
+    const header = grid.querySelector('.main-trackList-trackListHeaderRow, [role="row"]:has(>[role="columnheader"])');
+    if (!header) return;
+    // 表头
+    let h = header.querySelector(".aif-colh");
+    const natives = [...header.children].filter((c) => !c.classList.contains("aif-col"));
+    if (natives.length < 3) return;
+    const endH = header.querySelector(".main-trackList-rowSectionEnd") || natives[natives.length - 1];
+    if (!h) {
+      h = document.createElement("div");
+      h.className = "aif-col aif-colh";
+      h.setAttribute("role", "columnheader");
+      h.addEventListener("click", (e) => { e.stopPropagation(); toggleDateSort(); });
+      header.insertBefore(h, endH);
+    } else if (h.nextElementSibling !== endH) header.insertBefore(h, endH);
+    const so = viewSorts.get(uri);
+    const label = `发行日期${so ? (so.dir === "desc" ? " ↓" : " ↑") : ""}`;
+    if (h.textContent !== label) h.textContent = label;
+    h.classList.toggle("on", !!so);
+    h.title = so ? (so.dir === "desc" ? "现在：新的在前。再点一下：旧的在前" : "现在：旧的在前。再点一下：恢复原来的顺序") : "按发行日期排序（新的在前）";
+    // 列宽：# | 标题 | 原有中间列… | 发行日期 | 时长
+    const hasIndex = natives[0].classList.contains("main-trackList-rowSectionIndex") || natives[0].textContent.trim() === "#";
+    const mids = natives.length - (hasIndex ? 1 : 0) - 2;
+    let tpl = hasIndex ? "[index] var(--index-column-width,16px) " : "";
+    tpl += "[first] minmax(180px,4fr) ";
+    for (let i = 1; i <= mids; i++) tpl += `[var${i}] minmax(80px,2fr) `;
+    tpl += `[var${mids + 1}] minmax(92px,1.2fr) [last] minmax(110px,1fr)`;
+    if (grid.style.getPropertyValue("--aif-grid") !== tpl) grid.style.setProperty("--aif-grid", tpl);
+    if (!grid.hasAttribute("data-aif-grid")) grid.setAttribute("data-aif-grid", "1");
+    const total = natives.length + 1;
+    if (grid.getAttribute("aria-colcount") !== String(total)) grid.setAttribute("aria-colcount", String(total));
+    // 每一行
+    for (const row of grid.querySelectorAll('[role="row"]')) {
+      if (row === header || row.contains(header)) continue;
+      const cellRow = row.querySelector(".main-trackList-trackListRow") || row.querySelector('div:has(>[role="gridcell"])') || row;
+      const cells = [...cellRow.children].filter((c) => !c.classList.contains("aif-col"));
+      if (cells.length < 3) continue;
+      const end = cellRow.querySelector(":scope > .main-trackList-rowSectionEnd") || cells[cells.length - 1];
+      let c = cellRow.querySelector(":scope > .aif-col");
+      if (!c) { c = document.createElement("div"); c.className = "aif-col"; c.setAttribute("role", "gridcell"); }
+      if (c.nextElementSibling !== end) cellRow.insertBefore(c, end);
+      const u = rowUri(row);
+      let txt = "";
+      if (u && isTrackUri(u)) { const d = dateOf(u); if (d === null) needDate(u); txt = fmtDate(d); }
+      if (c.textContent !== txt) c.textContent = txt;
+    }
+  }
+  async function toggleDateSort() {
+    const uri = currentUri();
+    if (!uri) return;
+    const cur = viewSorts.get(uri);
+    if (cur && cur.dir === "asc") { viewSorts.delete(uri); viewLast.delete(uri); refreshNativeView(uri); scheduleCols(); notify("已恢复原来的顺序"); return; }
+    if (cur) { cur.dir = "asc"; refreshNativeView(uri); scheduleCols(); return; }
+    // 第一次排序：要先拿到整个歌单每首的发行日期
+    installHooks();
+    let raw;
+    try { raw = await fetchAllRaw(uri); } catch (e) { notify("读取歌单失败：" + e.message, true); return; }
+    const need = raw.map((it) => it.uri).filter((u) => isTrackUri(u) && dateOf(u) === null);
+    if (need.length) {
+      notify(`正在获取 ${need.length} 首歌的发行日期…`);
+      need.forEach(needDate);
+      for (let i = 0; i < 600 && need.some((u) => dateOf(u) === null); i++) await sleep(200);
+    }
+    viewSorts.set(uri, { dir: "desc", cache: new Map() });
+    refreshNativeView(uri);
+    scheduleCols();
+  }
+  // 点 Spotify 自己的表头（标题、添加日期…）时，取消我们的日期排序
+  document.addEventListener("click", (e) => {
+    const hdr = e.target?.closest?.('[role="columnheader"]');
+    if (!hdr || hdr.classList.contains("aif-colh")) return;
+    const uri = currentUri();
+    if (uri && viewSorts.has(uri)) { viewSorts.delete(uri); viewLast.delete(uri); setTimeout(() => { refreshNativeView(uri); scheduleCols(); }, 0); }
+  }, true);
+  new MutationObserver(() => scheduleCols()).observe(document.querySelector(".main-view-container") || document.body, { childList: true, subtree: true });
+  Platform.History.listen(() => setTimeout(scheduleCols, 300));
+
+  // 播放栏
+  const npCache = new Map(); // uri -> { date, bpm, energy, genres }
+  async function npData(uri) {
+    if (npCache.has(uri)) return npCache.get(uri);
+    const id = idOf(uri);
+    const rec = findRecord(uri);
+    const out = { date: rec?.meta?.date || dateOf(uri) || null, bpm: rec?.f?.tempo ?? null, energy: rec?.f?.energy ?? null, genres: rec?.genres?.slice(0, 8) || [] };
+    const jobs = [];
+    if (!out.date) jobs.push(fetchTrackMeta(id).then((m) => { out.date = m?.date || null; if (m?.date) relDates.set(uri, m.date); }).catch(() => {}));
+    if (out.bpm == null) jobs.push(fetchSpotifyFeatures(id).then((f) => { if (f) { out.bpm = f.tempo ?? null; out.energy = f.energy ?? null; } }).catch(() => {}));
+    if (!out.genres.length) jobs.push((async () => {
+      const g = new Set();
+      try { for (const x of (await fetchSpotifyTrackGenres([uri])).get(uri) || []) g.add(String(x).toLowerCase()); } catch (_) {}
+      const aids = (Spicetify.Player?.data?.item?.artists || []).map((a) => a.uri?.split(":")[2]).filter(Boolean).slice(0, 3);
+      if (aids.length) try { for (const v of (await fetchArtistCloud(aids)).values()) for (const x of [...(v.spotify || []), ...(v.lastfm || []).slice(0, 4)]) g.add(String(x).toLowerCase()); } catch (_) {}
+      out.genres = [...g].filter((x) => !MOOD_TAGS[normTag(x)]).slice(0, 8);
+    })());
+    await Promise.all(jobs);
+    npCache.set(uri, out);
+    return out;
+  }
+  const titleCase = (t) => t.replace(/\b\w/g, (c) => c.toUpperCase());
+  let npRun = 0;
+  async function renderNpInfo() {
+    const run = ++npRun;
+    document.querySelectorAll(".aif-np,.aif-npg").forEach((el) => { if (!settings.showNpInfo) el.remove(); });
+    const item = Spicetify.Player?.data?.item;
+    const uri = item?.uri;
+    if (!settings.showNpInfo || !isTrackUri(uri)) { document.querySelectorAll(".aif-np,.aif-npg").forEach((el) => el.remove()); return; }
+    const d = await npData(uri);
+    if (run !== npRun || Spicetify.Player?.data?.item?.uri !== uri) return;
+    const bar = document.querySelector(".main-nowPlayingBar-left, [data-testid='now-playing-bar']");
+    const scope = (bar || document).querySelector(".main-nowPlayingWidget-nowPlaying, [data-testid='now-playing-widget']") || bar;
+    if (!scope) return;
+    const titleRow = scope.querySelector(".main-trackInfo-name") || scope.querySelector('[data-testid="context-item-info-title"]')?.parentElement;
+    const info = scope.querySelector(".main-nowPlayingWidget-trackInfo, .main-trackInfo-container") || titleRow?.parentElement;
+    const parts = [d.date, d.bpm != null ? `${Math.round(d.bpm)} BPM` : "", d.energy != null ? `能量 ${d.energy}` : ""].filter(Boolean);
+    if (titleRow) {
+      let el = titleRow.querySelector(":scope > .aif-np");
+      if (!el) { el = document.createElement("span"); el.className = "aif-np"; titleRow.appendChild(el); }
+      const html = parts.map((x) => `<span>• ${esc(x)}</span>`).join("");
+      if (el.innerHTML !== html) el.innerHTML = html;
+    }
+    if (info) {
+      let g = info.querySelector(":scope > .aif-npg");
+      if (!g) { g = document.createElement("div"); g.className = "aif-npg"; info.appendChild(g); }
+      const txt = d.genres.map(titleCase).join(", ");
+      if (g.textContent !== txt) { g.textContent = txt; g.title = txt; }
+    }
+  }
+  try { Spicetify.Player.addEventListener("songchange", () => setTimeout(renderNpInfo, 300)); } catch (_) {}
+  setInterval(() => { // Spotify 重画播放栏时会把我们的信息冲掉，定时补回
+    if (!settings.showNpInfo || !isTrackUri(Spicetify.Player?.data?.item?.uri)) return;
+    if (!document.querySelector(".aif-np") || !document.querySelector(".aif-npg")) renderNpInfo();
+  }, 1500);
+  setTimeout(renderNpInfo, 1500);
+
   window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack };
   LOG(`v${VERSION} 已加载`);
 })();
