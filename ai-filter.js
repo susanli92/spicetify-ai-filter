@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.11
+// VERSION: 0.5.12
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.11";
+  const VERSION = "0.5.12";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -71,6 +71,7 @@
     doubaoModel: "",
     doubaoBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     doubaoViaProxy: false,      // 浏览器直连被拦时，经 Spicetify CORS 代理转发（Key 会经过代理服务器）
+    doubaoTagNoThinking: true,  // 打标签时关掉豆包的「深度思考」（思考过程按输出计费，打标签用不上）
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
@@ -1544,7 +1545,7 @@
     const user = `已有关键词（不要重复）：${allSceneKeys().map(([k]) => k).join("、")}\n\n场景：\n${scenes.slice(0, 300).join("\n")}`;
     let text;
     if (tagProvider() === "doubao") {
-      try { text = await doubaoAnalyze(user, null, system); }
+      try { text = await doubaoAnalyze(user, null, system, { noThinking: settings.doubaoTagNoThinking }); }
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
       return parseJsonLoose(text).keywords || [];
     }
@@ -1555,7 +1556,7 @@
   async function tagWithProvider(ctx, b64, src) {
     if (tagProvider() === "doubao") {
       let text;
-      try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM); }
+      try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { noThinking: settings.doubaoTagNoThinking }); }
       catch (e) { const err = new Error(friendlyDoubaoError(e)); err.status = e.status; throw err; }
       return Object.assign(cleanTags(parseJsonLoose(text), src), { by: "豆包" });
     }
@@ -1788,7 +1789,20 @@
     const url = `${base}${path}`;
     return settings.doubaoViaProxy ? viaCorsProxy(url) : url;
   }
-  async function doubaoAnalyze(ctxText, audioB64, system = PROD_SYSTEM) {
+  let doubaoThinkingParamOk = true; // 如果接口不认识 thinking 参数，就不再发送
+  async function doubaoAnalyze(ctxText, audioB64, system = PROD_SYSTEM, opts = {}) {
+    const noThink = !!opts.noThinking && doubaoThinkingParamOk;
+    try { return await doubaoAnalyzeRaw(ctxText, audioB64, system, noThink); }
+    catch (e) {
+      if (noThink && e.status === 400 && /thinking/i.test(String(e.body || ""))) {
+        doubaoThinkingParamOk = false;
+        WARN("豆包不支持关闭思考参数，改为默认模式");
+        return doubaoAnalyzeRaw(ctxText, audioB64, system, false);
+      }
+      throw e;
+    }
+  }
+  async function doubaoAnalyzeRaw(ctxText, audioB64, system, noThink) {
     const key = settings.doubaoKey.trim();
     if (!key) throw new Error("请先在「设置」里填写豆包（火山方舟）API Key");
     const model = (settings.doubaoModel || DOUBAO_MODEL_DEFAULT).trim();
@@ -1812,12 +1826,12 @@
       content.push({ type: "input_text", text: ctxText });
       const j = await call(() => fetchJson(doubaoUrl("/responses"), {
         method: "POST", headers,
-        body: JSON.stringify({ model, instructions: system, input: [{ role: "user", content }] }),
+        body: JSON.stringify({ model, instructions: system, input: [{ role: "user", content }], ...(noThink ? { thinking: { type: "disabled" } } : {}) }),
       }, 180000));
       const text = j.output_text || (j.output || []).flatMap((o) => o.content || []).filter((c) => c.type === "output_text" || c.text).map((c) => c.text).join("\n");
       if (text) return text;
     } catch (e) {
-      if (e.cors || e.status === 401 || e.status === 403) throw e;
+      if (e.cors || e.status === 401 || e.status === 403 || (noThink && e.status === 400 && /thinking/i.test(String(e.body || "")))) throw e;
       WARN("豆包 Responses API 失败，改用 Chat API", e);
     }
     // 再用 Chat Completions
@@ -1826,7 +1840,7 @@
     content.push({ type: "text", text: ctxText });
     const j = await call(() => fetchJson(doubaoUrl("/chat/completions"), {
       method: "POST", headers,
-      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content }] }),
+      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content }], ...(noThink ? { thinking: { type: "disabled" } } : {}) }),
     }, 180000));
     return j.choices?.[0]?.message?.content || "";
   }
@@ -2905,6 +2919,7 @@
         <input class="aif-in w" data-k="doubaoKey" type="password" placeholder="火山方舟 API Key（console.volcengine.com/ark 创建）" value="${esc(settings.doubaoKey)}" style="margin-bottom:6px">
         <input class="aif-in w" data-k="doubaoModel" placeholder="模型 ID 或接入点 ep-xxxx（留空默认 ${DOUBAO_MODEL_DEFAULT}，需支持音频理解）" value="${esc(settings.doubaoModel)}" style="margin-bottom:6px">
         <input class="aif-in w" data-k="doubaoBaseUrl" placeholder="接口地址" value="${esc(settings.doubaoBaseUrl)}" style="margin-bottom:6px">
+        <label class="aif-chk"><input type="checkbox" data-s="doubaoTagNoThinking" ${settings.doubaoTagNoThinking ? "checked" : ""}>打标签时关掉豆包的「深度思考」（省钱、更快；制作分析不受影响）</label>
         <label class="aif-chk"><input type="checkbox" data-s="doubaoViaProxy" ${settings.doubaoViaProxy ? "checked" : ""}>经 Spicetify CORS 代理转发（只在直连被拦时打开；打开后 Key 会经过代理服务器）</label>
         <p class="aif-note">需要先在火山方舟控制台开通对应模型。豆包会听 30 秒试听片段，从节奏、低频、和声、音色、编曲、混音角度分析，并给出做类似歌的建议。</p>
       </div>
