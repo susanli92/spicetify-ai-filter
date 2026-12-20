@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.1
+// VERSION: 0.5.2
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.1";
+  const VERSION = "0.5.2";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -466,6 +466,32 @@
     return out;
   }
 
+  // Sort-Play 社区云端缓存：Spotify 艺人风格（Spotify 已不直接提供）+ EveryNoise + Last.fm 艺人标签。只发送 Spotify 艺人 ID
+  const SORTPLAY_CLOUD = "https://turso-genre-proxy.niko2nio2.workers.dev/artists/read";
+  async function fetchArtistCloud(artistIds, isCancelled = () => false) {
+    const out = new Map();
+    await pool(chunk(artistIds, 400), 3, async (ids) => {
+      try {
+        const res = await fetch(SORTPLAY_CLOUD, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({ ids, include_everynoise: true, include_lastfm: true, include_spotify: true }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        for (const id of ids) {
+          const v = data?.[id] || {};
+          out.set(id, {
+            spotify: Array.isArray(v.spotify_genres) ? v.spotify_genres : null,
+            everynoise: Array.isArray(v.genres) ? v.genres : null,
+            lastfm: Array.isArray(v.lastfm_genres) ? v.lastfm_genres : null,
+          });
+        }
+      } catch (e) { WARN("社区缓存查询失败", e); }
+    }, isCancelled);
+    return out;
+  }
+
   // EveryNoise 艺人细分风格。EveryNoise 已停止更新，这里用 Sort-Play 作者公开的查询服务（只发送 Spotify 艺人 ID）
   const EVERYNOISE_API = "https://everynoise.niko2nio2.workers.dev/api/";
   async function fetchEveryNoise(artistIds, isCancelled) {
@@ -824,33 +850,50 @@
         for (const r of need) if (m.has(r.uri)) { r.genresBy.spotifyTrack = m.get(r.uri); save(r); }
         T.finish("Spotify 单曲风格");
       })());
-      // Spotify 艺人风格
-      if (settings.srcSpotifyArtist) fast.push((async () => {
-        const need = artistIds.filter((id) => !artistInfo.get(id).spotify);
-        if (!need.length) return;
-        T.start("Spotify 艺人", need.length);
-        const m = await fetchSpotifyArtistGenres(need);
-        for (const [id, g] of m) { artistInfo.get(id).spotify = g; saveArtist(id); }
-        T.finish("Spotify 艺人");
-      })());
-      // EveryNoise
-      if (settings.srcEveryNoise) fast.push((async () => {
-        const need = artistIds.filter((id) => !artistInfo.get(id).everynoise);
-        if (!need.length) return;
-        T.start("EveryNoise", need.length);
-        const m = await fetchEveryNoise(need, isCancelled);
-        for (const [id, g] of m) { artistInfo.get(id).everynoise = g; saveArtist(id); }
-        T.finish("EveryNoise");
-      })());
-      // Last.fm 艺人
-      if (settings.srcLastfmArtist && settings.lastfmKey) fast.push((async () => {
-        const need = artistIds.filter((id) => !artistInfo.get(id).lastfm);
-        T.start("Last.fm 艺人", need.length);
-        await pool(need, 5, async (id) => {
-          artistInfo.get(id).lastfm = (await lastfmArtistTags(artistName.get(id) || "")) || [];
-          saveArtist(id); T.tick("Last.fm 艺人");
-        }, isCancelled);
-        T.finish("Last.fm 艺人");
+      // 艺人风格：先一次性查社区缓存（Spotify 艺人 / EveryNoise / Last.fm），缺的再分别补
+      fast.push((async () => {
+        const wantSp = settings.srcSpotifyArtist, wantEn = settings.srcEveryNoise, wantLf = settings.srcLastfmArtist;
+        const missing = (id) => {
+          const i = artistInfo.get(id);
+          return (wantSp && !i.spotify) || (wantEn && !i.everynoise) || (wantLf && !i.lastfm);
+        };
+        const needCloud = artistIds.filter((id) => missing(id) && !fresh(artistInfo.get(id).cloudTs));
+        if (needCloud.length && (wantSp || wantEn || wantLf)) {
+          T.start("艺人风格（社区缓存）", needCloud.length);
+          const m = await fetchArtistCloud(needCloud, isCancelled);
+          for (const [id, v] of m) {
+            const i = artistInfo.get(id);
+            if (v.spotify && !i.spotify) i.spotify = v.spotify;
+            if (v.everynoise && !i.everynoise) i.everynoise = v.everynoise;
+            if (v.lastfm && v.lastfm.length && !i.lastfm) i.lastfm = v.lastfm;
+            i.cloudTs = Date.now();
+            saveArtist(id);
+          }
+          T.finish("艺人风格（社区缓存）");
+        }
+        if (isCancelled()) return;
+        const sub = [];
+        // EveryNoise：缓存里没有的再问一次
+        if (wantEn) sub.push((async () => {
+          const need = artistIds.filter((id) => !artistInfo.get(id).everynoise);
+          if (!need.length) return;
+          T.start("EveryNoise", need.length);
+          const m = await fetchEveryNoise(need, isCancelled);
+          for (const [id, g] of m) { artistInfo.get(id).everynoise = g; saveArtist(id); }
+          T.finish("EveryNoise");
+        })());
+        // Last.fm：有 Key 时，缓存里没有的直接问 Last.fm
+        if (wantLf && settings.lastfmKey) sub.push((async () => {
+          const need = artistIds.filter((id) => !artistInfo.get(id).lastfm);
+          if (!need.length) return;
+          T.start("Last.fm 艺人", need.length);
+          await pool(need, 5, async (id) => {
+            artistInfo.get(id).lastfm = (await lastfmArtistTags(artistName.get(id) || "")) || [];
+            saveArtist(id); T.tick("Last.fm 艺人");
+          }, isCancelled);
+          T.finish("Last.fm 艺人");
+        })());
+        await Promise.all(sub);
       })());
       await Promise.all(fast);
       if (isCancelled()) return records;
@@ -2556,9 +2599,9 @@
       </div>
       <div class="aif-sec"><span class="aif-lbl">风格 / 氛围标签来源</span>
         ${src("srcSpotifyTrack", "Spotify（单曲风格）", "Spotify 自己给每首歌的分类，按单曲，快，不需要 Key。")}
-        ${src("srcSpotifyArtist", "Spotify（艺人风格）", "按艺人给风格，快。Spotify 若限制这个接口会自动跳过。")}
+        ${src("srcSpotifyArtist", "Spotify（艺人风格）", "Spotify 已不直接提供，和 Sort-Play 一样查它的社区缓存，只发送艺人 ID。")}
         ${src("srcEveryNoise", "EveryNoise（艺人细分风格）", "非常细的流派名。EveryNoise 已停更，通过 Sort-Play 作者的公开服务查询，只发送艺人 ID。")}
-        ${src("srcLastfmArtist", "Last.fm（艺人标签）", "社区标签，风格和氛围都有，需要 Last.fm API Key。")}
+        ${src("srcLastfmArtist", "Last.fm（艺人标签）", "社区标签，风格和氛围都有。先查社区缓存（不需要 Key），填了 Key 会把缓存里没有的补上。")}
         ${src("srcLastfmTrack", "Last.fm（单曲标签）", "按每首歌打标签，更准但请求多，需要 API Key。")}
         ${src("srcDeezer", "Deezer（专辑风格 + BPM 补充）", "大类风格较粗；经 Spicetify 官方 CORS 代理访问。")}
         ${src("srcDiscogs", "Discogs（细分风格）", "电子乐细分最准（Tech House、Melodic Techno…），需要 Token。按专辑查、限速 1 次/秒，在后台补充。")}
