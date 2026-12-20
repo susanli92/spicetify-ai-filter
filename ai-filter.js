@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.4
+// VERSION: 0.8.5
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.4";
+  const VERSION = "0.8.5";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -75,6 +75,10 @@
     doubaoTagNoThinking: true,  // 打标签时关掉豆包的「深度思考」（思考过程按输出计费，打标签用不上）
     doubaoTagModel: "",         // 打标签用的豆包模型（空 = 2.1 Lite）
     doubaoTagEffort: "",        // 打标签开思考时的强度 low/medium/high（空 = 模型默认）
+    prodProvider: "doubao",     // 制作分析用哪家：doubao / openai / gemini
+    openaiProdModel: "",        // 制作分析用的 OpenAI 模型（空 = GPT-6.3 Astra）
+    openaiProdEffort: "",       // OpenAI 制作分析的思考强度（空 = 不思考）
+    geminiProdModel: "",        // 制作分析用的 Gemini 模型（空 = 默认）
     doubaoProdModel: "",        // 制作分析用的豆包模型（空 = 2.2 Turbo）
     doubaoProdEffort: "high",   // 制作分析的思考强度
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini | openai
@@ -1845,10 +1849,12 @@
     if (!key) throw new Error("听歌打标签需要 Gemini Key，请在「设置」里填写");
     const first = (modelOverride || settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
     const models = noFallback ? [first] : [...new Set([first, ...GEMINI_FALLBACKS])];
+    const rawText = !!extraConfig.__raw;
+    extraConfig = { ...extraConfig }; delete extraConfig.__raw;
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts }],
-      generationConfig: { responseMimeType: "application/json", ...extraConfig },
+      generationConfig: { ...(rawText ? {} : { responseMimeType: "application/json" }), ...extraConfig },
     });
     let lastErr = null;
     for (const model of models) {
@@ -1860,7 +1866,8 @@
           }, 180000);
           if (model !== first) WARN(`Gemini ${first} 不可用，这次用了备用模型 ${model}`);
           lastGeminiUsage = { input: j.usageMetadata?.promptTokenCount ?? null, output: (j.usageMetadata?.candidatesTokenCount || 0) + (j.usageMetadata?.thoughtsTokenCount || 0), reasoning: j.usageMetadata?.thoughtsTokenCount ?? null, model };
-          return parseJsonLoose((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join(""));
+          const txt = (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+          return rawText ? txt : parseJsonLoose(txt);
         } catch (e) {
           lastErr = e;
           if (e.status === 404 || e.status === 400 && /model/i.test(e.body || "")) break;
@@ -2023,6 +2030,23 @@
   const DOUBAO_T22 = "doubao-seed-2-2-turbo-261215";
   const tagDoubaoModel = () => (settings.doubaoTagModel || settings.doubaoModel || DOUBAO_LITE).trim();
   const prodDoubaoModel = () => (settings.doubaoProdModel || DOUBAO_T22).trim();
+  const PROD_NAMES = { doubao: "豆包", openai: "OpenAI", gemini: "Gemini" };
+  const prodProvider = () => (PROD_NAMES[settings.prodProvider] ? settings.prodProvider : "doubao");
+  const prodOpenaiModel = () => (settings.openaiProdModel || settings.openaiAudioModel || OPENAI_AUDIO_DEFAULT).trim();
+  const prodGeminiModel = () => (settings.geminiProdModel || settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
+  function prodModelLabel() {
+    const p = prodProvider();
+    if (p === "openai") return `${prodOpenaiModel()}${settings.openaiProdEffort ? ` · 思考${{ low: "低", medium: "中", high: "高" }[settings.openaiProdEffort] || settings.openaiProdEffort}` : " · 不思考"}`;
+    if (p === "gemini") return prodGeminiModel();
+    return prodDoubaoModel();
+  }
+  function prodReady() {
+    const p = prodProvider();
+    if (p === "openai") return !!openaiKeyEff();
+    if (p === "gemini") return !!geminiAudioKey();
+    return !!settings.doubaoKey;
+  }
+  function friendlyProdError(e) { return prodProvider() === "doubao" ? friendlyDoubaoError(e) : (e?.message || String(e)); }
   let lastDoubaoUsage = null;
   const paramOk = { thinking: true, effort: true }; // 接口不认识某个参数时就不再发送
   // opts: { model, noThinking, effort }
@@ -2141,10 +2165,18 @@
       onStep("找 30 秒试听片段…");
       const purl = info.previewUrl || (await previewFromEmbed(id));
       const b64 = purl ? await fetchAudioBase64(purl) : null;
-      onStep(b64 ? "豆包正在听歌并分析…" : "没有试听片段，豆包按歌曲数据分析…");
-      const text = await doubaoAnalyze(b64 ? ctx : ctx + "\n（这次没有音频，请根据你对这首歌/艺人的了解和以上数据分析，并说明是推测）", b64, PROD_SYSTEM, { model: prodDoubaoModel(), effort: settings.doubaoProdEffort });
-      if (!text) throw new Error("豆包没有返回内容");
-      const out = { text, heard: !!b64, model: prodDoubaoModel(), ts: Date.now() };
+      const prov = prodProvider(), name = PROD_NAMES[prov];
+      onStep(b64 ? `${name}正在听歌并分析…` : `没有试听片段，${name}按歌曲数据分析…`);
+      const userText = b64 ? ctx : ctx + "\n（这次没有音频，请根据你对这首歌/艺人的了解和以上数据分析，并说明是推测）";
+      let text;
+      if (prov === "openai") text = await openaiAudio(PROD_SYSTEM, userText, b64, { model: prodOpenaiModel(), effort: settings.openaiProdEffort });
+      else if (prov === "gemini") {
+        const parts = [{ text: userText }];
+        if (b64) parts.unshift({ inline_data: { mime_type: "audio/mpeg", data: b64 } });
+        text = await geminiGenerate(parts, { __raw: true }, PROD_SYSTEM, prodGeminiModel(), true);
+      } else text = await doubaoAnalyze(userText, b64, PROD_SYSTEM, { model: prodDoubaoModel(), effort: settings.doubaoProdEffort });
+      if (!text) throw new Error(`${name}没有返回内容`);
+      const out = { text, heard: !!b64, model: prodModelLabel(), ts: Date.now() };
       await dbSetMany("tags", [[key, out]]);
       return out;
     })();
@@ -2930,13 +2962,21 @@
             <p class="aif-note">当前模型：${esc(curId.replace(":", " · "))}。点一下会让你再确认一次。中途可以停止，下次接着打。</p>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
-      <div class="aif-sec"><span class="aif-lbl">豆包 · 音乐制作分析</span>
-        ${settings.doubaoKey ? "" : `<p class="aif-note">在「设置 → 豆包」里填火山方舟 API Key 后可用。</p>`}
-        ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!settings.doubaoKey || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的制作"}</button>` : ""}
+      <div class="aif-sec"><span class="aif-lbl">音乐制作分析</span>
+        <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">用</span>
+          <select class="aif-in" data-a="prodprov">${[
+            ["doubao", `豆包 · ${prodDoubaoModel()}`],
+            ["openai:", `OpenAI · ${prodOpenaiModel()} · 不思考`],
+            ["openai:low", `OpenAI · ${prodOpenaiModel()} · 少量思考`],
+            ["openai:high", `OpenAI · ${prodOpenaiModel()} · 深度思考`],
+            ["gemini", `Gemini · ${prodGeminiModel()}`],
+          ].map(([v, l]) => { const cur = prodProvider() === "openai" ? `openai:${settings.openaiProdEffort || ""}` : prodProvider(); return `<option value="${v}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`; }).join("")}</select></div>
+        ${prodReady() ? "" : `<p class="aif-note">在「设置」里填 ${PROD_NAMES[prodProvider()]} 的 API Key 后可用。</p>`}
+        ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!prodReady() || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的制作"}</button>` : ""}
         ${prodState.uri === item?.uri && prodState.busy ? `<p class="aif-note">⏳ ${esc(prodState.step || "分析中…")}</p>` : ""}
         ${prodState.uri === item?.uri && prodState.error ? `<p class="aif-warn">${esc(prodState.error)}</p>` : ""}
         ${prodState.uri === item?.uri && prodState.result ? `<div class="aif-md">${mdToHtml(prodState.result.text)}</div>
-          <p class="aif-note">${prodState.result.heard ? "豆包听了 30 秒试听片段" : "没有音频，豆包按歌曲数据推测"} · ${esc(prodState.result.model)}
+          <p class="aif-note">${prodState.result.heard ? "听了 30 秒试听片段" : "没有音频，按歌曲数据推测"} · ${esc(prodState.result.model)}
           <button class="aif-ghost" data-a="copyprod" style="padding:2px 10px;font-size:11px;margin-left:6px">复制</button></p>` : ""}
       </div>
       <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>
@@ -2959,6 +2999,12 @@
     body.querySelector('[data-a="nowbarfull"]')?.addEventListener("change", (e) => { settings.nowBarFull = e.target.checked; saveSettings(); renderNowBar(); });
     body.querySelector('[data-a="nowbar"]')?.addEventListener("change", (e) => { settings.showNowBar = e.target.checked; saveSettings(); renderNowBar(); });
     foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
+    body.querySelector('[data-a="prodprov"]')?.addEventListener("change", (e) => {
+      const [p, eff] = e.target.value.split(":");
+      settings.prodProvider = p;
+      if (p === "openai") settings.openaiProdEffort = eff || "";
+      saveSettings(); renderPanel();
+    });
     body.querySelector('[data-a="prod"]')?.addEventListener("click", async () => {
       const u = item.uri;
       Object.assign(prodState, { uri: u, busy: true, error: "", step: "" });
@@ -2966,8 +3012,8 @@
       try {
         prodState.result = await produceAnalysis(u, { force: !!prodState.result, onStep: (m) => { if (prodState.uri === u) { prodState.step = m; rerenderTagTab(); } } });
       } catch (e) {
-        WARN("豆包分析失败", e);
-        if (prodState.uri === u) prodState.error = friendlyDoubaoError(e);
+        WARN("制作分析失败", e);
+        if (prodState.uri === u) prodState.error = friendlyProdError(e);
       } finally {
         if (prodState.uri === u) prodState.busy = false;
         rerenderTagTab();
@@ -3101,20 +3147,20 @@
         (uris) => uris.length > 0 && uris.every(isTrackUri),
       ).register();
       new Spicetify.ContextMenu.Item(
-        "豆包制作分析",
+        "AI 制作分析",
         async (uris) => {
           const u = uris[0];
           panelTab = "tag";
           if (!panel.isConnected) openPanel();
-          notify("豆包分析中，结果会显示在「正在听」页（需要这首歌正在播放才会显示在面板里）");
+          notify(`${PROD_NAMES[prodProvider()]}分析中，结果会显示在「正在听」页（需要这首歌正在播放才会显示在面板里）`);
           try {
             const r = await produceAnalysis(u, { force: false });
             if (Spicetify.Player?.data?.item?.uri === u) { prodState.uri = u; prodState.result = r; }
             rerenderTagTab();
-            notify("豆包分析完成");
-          } catch (e) { notify(friendlyDoubaoError(e), true); }
+            notify("制作分析完成");
+          } catch (e) { notify(friendlyProdError(e), true); }
         },
-        (uris) => uris.length === 1 && isTrackUri(uris[0]) && !!settings.doubaoKey,
+        (uris) => uris.length === 1 && isTrackUri(uris[0]) && prodReady(),
       ).register();
     }
   } catch (e) { WARN("右键菜单注册失败", e); }
