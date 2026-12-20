@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.1.0
+// VERSION: 0.2.0
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.1.0";
+  const VERSION = "0.2.0";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -35,7 +35,9 @@
     // 数据源
     srcSpotifyFeatures: true,   // Spotify 内部音频特征（BPM/能量/情绪/人声/调性）
     srcReccoBeats: true,        // Spotify 拿不到时用 ReccoBeats 补
+    srcSpotifyTrack: true,      // Spotify 单曲风格（客户端内部的歌曲分类）
     srcSpotifyArtist: true,     // Spotify 艺人风格
+    srcEveryNoise: true,        // EveryNoise 艺人细分风格（经 Sort-Play 作者的公开服务）
     srcLastfmArtist: true,      // Last.fm 艺人标签（需要 API Key）
     srcLastfmTrack: false,      // Last.fm 单曲标签（更准但更慢）
     srcDeezer: false,           // Deezer 专辑风格 + BPM 补充（经 Spicetify CORS 代理）
@@ -318,6 +320,154 @@
     return out;
   }
 
+  // Spotify 单曲风格：客户端内部 metadata 扩展（和 Sort-Play 的 "Spotify (Track)" 同一数据）
+  const toU8 = (raw) => {
+    if (!raw) return new Uint8Array(0);
+    if (raw instanceof Uint8Array) return raw;
+    if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+    if (typeof raw === "string") {
+      try { return Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)); } catch (_) { return new Uint8Array(0); }
+    }
+    return new Uint8Array(Array.isArray(raw) ? raw : Object.values(raw));
+  };
+  function getWebpackService(id) {
+    const ch = window.rspackChunk ?? window.webpackChunkclient_web ?? window.rspackChunkclient_web;
+    if (!ch) return null;
+    let req = null;
+    try {
+      const ret = ch.push([[Symbol()], {}, (r) => { req = r; return r; }]);
+      if (!req && typeof ret === "function") req = ret;
+    } catch (_) { return null; }
+    if (!req?.m) return null;
+    for (const k of Object.keys(req.m)) {
+      if (!String(req.m[k]).includes(id)) continue;
+      try {
+        const mod = req(k);
+        const svc = mod && typeof mod === "object" && Object.values(mod).find((c) => c?.SERVICE_ID === id);
+        if (svc) return svc;
+      } catch (_) {}
+    }
+    return null;
+  }
+  let mdClient = null;
+  function getMetadataClient() {
+    if (mdClient) return mdClient;
+    try {
+      const pl = Platform;
+      const existing = pl?.PlaylistAPI?._metadataExtensionsAPI?._metadataServiceClient
+        || pl?.RecentsAPI?.metadataExtensionsAPI?._metadataServiceClient
+        || pl?.CurationAPI?._metadataExtensionsAPI?._metadataServiceClient
+        || pl?.ShowAPI?._metadataExtensionsAPI?._metadataServiceClient
+        || pl?.SmartShuffleEligibilityAPI?._metadataExtensionsAPI?._metadataServiceClient
+        || pl?.PlaylistMixingAPI?._metadataExtensionsAPI?._metadataServiceClient;
+      if (existing && typeof existing.fetch === "function") return (mdClient = existing);
+      const Svc = getWebpackService("spotify.mdata_esperanto.proto.MetadataService");
+      const transport = pl?.ProductStateAPI?.productStateApi?.transport || pl?.Transport || pl?.PlayerAPI?._queue?._client?._transport;
+      if (Svc && transport) mdClient = new Svc(transport);
+    } catch (e) { WARN("MetadataService 初始化失败", e); }
+    return mdClient;
+  }
+  const utf8 = new TextDecoder();
+  function parseConcepts(raw) {
+    const b = toU8(raw), len = b.byteLength;
+    if (!len) return [];
+    const view = new DataView(b.buffer, b.byteOffset, len);
+    let pos = 0;
+    const varint = (lim) => {
+      let v = 0, mul = 1;
+      while (pos < lim) {
+        const x = b[pos++];
+        v += (x & 0x7f) * mul;
+        if (!(x & 0x80)) return v;
+        mul *= 128;
+        if (mul > 2 ** 56) return null;
+      }
+      return null;
+    };
+    const skip = (wire, lim) => {
+      if (wire === 0) return varint(lim) !== null;
+      if (wire === 1) { pos += 8; return pos <= lim; }
+      if (wire === 5) { pos += 4; return pos <= lim; }
+      if (wire === 2) { const l = varint(lim); if (l === null || pos + l > lim) return false; pos += l; return true; }
+      return false;
+    };
+    const out = new Map();
+    while (pos < len) {
+      const tag = varint(len);
+      if (!tag) break;
+      const field = Math.floor(tag / 8), wire = tag & 7;
+      if (field === 1 && wire === 2) {
+        const l = varint(len);
+        if (l === null || pos + l > len) break;
+        const end = pos + l;
+        let name = "", score = 0.5;
+        while (pos < end) {
+          const st = varint(end);
+          if (!st) break;
+          const sf = Math.floor(st / 8), sw = st & 7;
+          if (sf === 1 && sw === 2) {
+            const sl = varint(end);
+            if (sl === null || pos + sl > end) break;
+            name = utf8.decode(b.subarray(pos, pos + sl)).toLowerCase().trim();
+            pos += sl;
+          } else if (sf === 2 && sw === 5 && pos + 4 <= end) { score = view.getFloat32(pos, true); pos += 4; }
+          else if (sf === 2 && sw === 1 && pos + 8 <= end) { score = view.getFloat64(pos, true); pos += 8; }
+          else if (!skip(sw, end)) break;
+        }
+        pos = end;
+        if (name.startsWith("spotify:concept:")) name = name.slice(16);
+        name = name.replace(/_/g, " ").trim();
+        if (name && name !== "track") out.set(name, Math.max(out.get(name) || 0, Number.isFinite(score) ? score : 0.5));
+      } else if (!skip(wire, len)) break;
+    }
+    return [...out.entries()].sort((x, y) => y[1] - x[1]).map(([n]) => n);
+  }
+  let spotifyTrackGenresBroken = false;
+  async function fetchSpotifyTrackGenres(uris) {
+    const out = new Map();
+    if (spotifyTrackGenresBroken) return out;
+    const client = getMetadataClient();
+    if (!client) {
+      spotifyTrackGenresBroken = true;
+      WARN("找不到 Spotify MetadataService，单曲风格来源停用");
+      return out;
+    }
+    for (const part of chunk(uris, 500)) {
+      try {
+        const res = await Promise.race([
+          client.fetch({ extensionQuery: [{ extensionKind: 6, entityUri: part }] }),
+          sleep(20000).then(() => { throw new Error("timeout"); }),
+        ]);
+        const ext = res?.extension?.find((e) => e.extensionKind === 6) || res?.extension?.[0];
+        for (const item of ext?.entityExtension || []) {
+          if (!item?.entityUri) continue;
+          const code = item.header?.statusCode;
+          if (code !== undefined && code !== 200 && code !== 404) continue;
+          out.set(item.entityUri, code === 404 || item.header?.isEmpty || !item.extensionData?.value ? [] : parseConcepts(item.extensionData.value).slice(0, 10));
+        }
+      } catch (e) { WARN("Spotify 单曲风格一批失败", e); }
+    }
+    return out;
+  }
+
+  // EveryNoise 艺人细分风格。EveryNoise 已停止更新，这里用 Sort-Play 作者公开的查询服务（只发送 Spotify 艺人 ID）
+  const EVERYNOISE_API = "https://everynoise.niko2nio2.workers.dev/api/";
+  async function fetchEveryNoise(artistIds, isCancelled) {
+    const out = new Map();
+    await pool(chunk(artistIds, 50), 4, async (part) => {
+      const ids = [...part].sort();
+      try {
+        const j = await fetchJson(EVERYNOISE_API + ids.join(","), {}, 16000);
+        for (const id of ids) {
+          const g = ids.length === 1 && Array.isArray(j) ? j : (j && !Array.isArray(j) && j[id]) || [];
+          out.set(id, Array.isArray(g) ? g : []);
+        }
+      } catch (_) {}
+    }, isCancelled);
+    return out;
+  }
+
   // 播放 / 队列 / 收藏 / 新建歌单
   async function playTracks(uris) {
     if (!uris.length) return;
@@ -488,7 +638,13 @@
   function finalizeRecord(r) {
     const tagSet = new Map();
     const moodSet = new Set(moodsFromFeatures(r.f));
-    for (const list of Object.values(r.genresBy)) {
+    const enabled = {
+      spotifyTrack: settings.srcSpotifyTrack, spotifyArtist: settings.srcSpotifyArtist, everynoise: settings.srcEveryNoise,
+      lastfmArtist: settings.srcLastfmArtist, lastfmTrack: settings.srcLastfmTrack, deezer: settings.srcDeezer,
+      musicbrainz: settings.srcMusicBrainz, discogs: settings.srcDiscogs,
+    };
+    for (const [srcName, list] of Object.entries(r.genresBy)) {
+      if (enabled[srcName] === false) continue;
       for (const t of list || []) {
         const n = normTag(t);
         if (!n) continue;
@@ -554,6 +710,18 @@
     await flushWrites();
     if (isCancelled()) return records;
 
+    // 2.5) Spotify 单曲风格
+    if (settings.srcSpotifyTrack) {
+      const need = tracks.filter((r) => !r.genresBy.spotifyTrack);
+      if (need.length) {
+        onProgress(`读取 Spotify 单曲风格（${need.length} 首）`, 0.3);
+        const m = await fetchSpotifyTrackGenres(need.map((r) => r.uri));
+        for (const r of need) if (m.has(r.uri)) { r.genresBy.spotifyTrack = m.get(r.uri); save(r); }
+        await flushWrites();
+      }
+    }
+    if (isCancelled()) return records;
+
     // 3) 艺人风格（按艺人去重）
     const artistIds = [...new Set(tracks.flatMap((r) => r.artists.map((a) => idOf(a.uri))).filter(Boolean))];
     const artistCache = await dbGetMany("artists", artistIds);
@@ -570,6 +738,15 @@
       }
     }
     if (isCancelled()) return records;
+    if (settings.srcEveryNoise) {
+      const need = artistIds.filter((id) => !artistInfo.get(id).everynoise);
+      if (need.length) {
+        onProgress(`读取 EveryNoise 艺人风格（${need.length} 位）`, 0.5);
+        const m = await fetchEveryNoise(need, isCancelled);
+        for (const [id, g] of m) { artistInfo.get(id).everynoise = g; pendingWrites.artists.push([id, artistInfo.get(id)]); }
+      }
+    }
+    if (isCancelled()) return records;
     if (settings.srcLastfmArtist && settings.lastfmKey) {
       const need = artistIds.filter((id) => !artistInfo.get(id).lastfm);
       done = 0;
@@ -582,15 +759,18 @@
     }
     await flushWrites();
     for (const r of tracks) {
-      const sp = [], lf = [];
+      const sp = [], lf = [], en = [];
       for (const a of r.artists) {
         const info = artistInfo.get(idOf(a.uri));
         if (!info) continue;
         if (settings.srcSpotifyArtist && info.spotify) sp.push(...info.spotify);
         if (settings.srcLastfmArtist && info.lastfm) lf.push(...info.lastfm);
+        if (settings.srcEveryNoise && info.everynoise) en.push(...info.everynoise.slice(0, 8));
       }
+      delete r.genresBy.spotifyArtist; delete r.genresBy.lastfmArtist; delete r.genresBy.everynoise;
       if (sp.length) r.genresBy.spotifyArtist = [...new Set(sp)];
       if (lf.length) r.genresBy.lastfmArtist = [...new Set(lf)];
+      if (en.length) r.genresBy.everynoise = [...new Set(en)];
     }
     if (isCancelled()) return records;
 
@@ -824,7 +1004,7 @@
     genres: [], genresExclude: [], genreMode: "any",
     moods: [], keys: [],
     bpm: [null, null], bpmHalfDouble: false,
-    energy: [null, null], dance: [null, null], valence: [null, null],
+    energy: [null, null], dance: [null, null], valence: [null, null], acoustic: [null, null],
     year: [null, null], popularity: [null, null],
     vocal: "any", text: "", artists: [],
     aiPicked: null, aiLabel: "",
@@ -839,7 +1019,7 @@
   function isActive(f) {
     return !!(f.genres.length || f.genresExclude.length || f.moods.length || f.keys.length || f.text || f.artists.length ||
       f.vocal !== "any" || f.aiPicked ||
-      ["bpm", "energy", "dance", "valence", "year", "popularity"].some((k) => f[k][0] != null || f[k][1] != null));
+      ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"].some((k) => f[k][0] != null || f[k][1] != null));
   }
   function matches(r, f) {
     if (f.aiPicked && !f.aiPicked.has(r.uri)) return false;
@@ -860,6 +1040,7 @@
     if (!inRange(r.f?.energy ?? null, f.energy)) return false;
     if (!inRange(r.f?.dance ?? null, f.dance)) return false;
     if (!inRange(r.f?.valence ?? null, f.valence)) return false;
+    if (!inRange(r.f?.acoustic ?? null, f.acoustic)) return false;
     if (!inRange(r.meta?.year ?? null, f.year)) return false;
     if (!inRange(r.meta?.popularity ?? null, f.popularity)) return false;
     if (f.artists.length) {
@@ -946,9 +1127,9 @@
       "你是音乐歌单筛选助手。把用户的自然语言需求转换成筛选条件 JSON。只能使用给出的可选值。",
       "输出格式（字段都可省略，省略表示不限）：",
       '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"keys":[...Camelot],"bpm":[min,max],"bpmHalfDouble":bool,',
-      '"energy":[min,max],"dance":[min,max],"valence":[min,max],"year":[min,max],"popularity":[min,max],"vocal":"any|instrumental|vocal","artists":[...],"text":"",',
+      '"energy":[min,max],"dance":[min,max],"valence":[min,max],"acoustic":[min,max],"year":[min,max],"popularity":[min,max],"vocal":"any|instrumental|vocal","artists":[...],"text":"",',
       '"needPick":bool,"explain":"一句中文说明"}',
-      "energy/dance/valence/popularity 都是 0-100；valence 高=开心，低=忧郁/暗。用 null 表示一端不限，如 [120,null]。",
+      "energy/dance/valence/acoustic/popularity 都是 0-100（acoustic=原声度，高=原声乐器多、电子少）；valence 高=开心，低=忧郁/暗。用 null 表示一端不限，如 [120,null]。",
       "genres 必须从可选风格里选，宁可多选几个近义风格（genreMode 用 any）。",
       "如果需求涉及无法用这些字段表达的东西（例如「像某首歌」「适合下雨天」「歌词关于失恋」），把能表达的部分转成条件，并设 needPick=true。",
     ].join("\n");
@@ -969,7 +1150,7 @@
     f.genreMode = out.genreMode === "all" ? "all" : "any";
     f.moods = arr(out.moods);
     f.keys = arr(out.keys);
-    for (const k of ["bpm", "energy", "dance", "valence", "year", "popularity"]) f[k] = rng(out[k]);
+    for (const k of ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"]) f[k] = rng(out[k]);
     f.bpmHalfDouble = !!out.bpmHalfDouble;
     f.vocal = ["instrumental", "vocal"].includes(out.vocal) ? out.vocal : "any";
     f.artists = arr(out.artists);
@@ -1131,6 +1312,16 @@
   .aif-chk{display:flex;align-items:center;gap:6px;margin:4px 0;color:#ccc}
   .aif-src{border:1px solid #2a2a2a;border-radius:8px;padding:8px 10px;margin-bottom:8px}
   .aif-src .d{color:#888;font-size:11px;margin-left:24px}
+  .aif-val{float:right;color:#1ed760;font-weight:600;font-size:12px}
+  .aif-range{position:relative;height:26px;margin:0 8px}
+  .aif-rtrack,.aif-rfill{position:absolute;top:11px;height:4px;border-radius:2px}
+  .aif-rtrack{left:0;right:0;background:#3a3a3a}
+  .aif-rfill{background:#1ed760}
+  .aif-range input[type=range]{position:absolute;left:-8px;width:calc(100% + 16px);top:0;height:26px;margin:0;background:transparent;pointer-events:none;-webkit-appearance:none;appearance:none}
+  .aif-range input[type=range]::-webkit-slider-runnable-track{background:transparent;height:26px}
+  .aif-range input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:16px;height:16px;border-radius:50%;background:#fff;border:0;margin-top:5px;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+  .aif-range input[type=range]:active::-webkit-slider-thumb{cursor:grabbing;transform:scale(1.15)}
+  .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
   `;
   const styleEl = document.createElement("style");
   styleEl.textContent = CSS;
@@ -1274,12 +1465,24 @@
     const gSearch = ui.gs;
     const chip = (val, n, state, kind) =>
       `<button class="aif-chip ${state}" data-k="${kind}" data-v="${esc(val)}">${esc(val)}${n != null ? `<small>${n}</small>` : ""}</button>`;
-    const rangeRow = (key, label, ph = ["最小", "最大"]) => `
-      <div class="aif-sec"><label>${label}</label><div class="aif-row">
-        <input class="aif-in" data-r="${key}" data-i="0" type="number" placeholder="${ph[0]}" value="${f[key][0] ?? ""}">
-        <span>–</span>
-        <input class="aif-in" data-r="${key}" data-i="1" type="number" placeholder="${ph[1]}" value="${f[key][1] ?? ""}">
-      </div></div>`;
+    // 双滑块：两端拉到底 = 不限
+    const bounds = {
+      bpm: [Math.floor(fac.bpm[0] ?? 60), Math.ceil(fac.bpm[1] ?? 200)],
+      year: [fac.year[0] ?? 1950, fac.year[1] ?? new Date().getFullYear()],
+    };
+    const rangeRow = (key, label, hint = "") => {
+      const [lo, hi] = bounds[key] || [0, 100];
+      if (!(hi > lo)) return `<div class="aif-sec"><label>${label}</label><p class="aif-note">这个歌单没有这项数据</p></div>`;
+      const v0 = Math.min(Math.max(f[key][0] ?? lo, lo), hi), v1 = Math.max(Math.min(f[key][1] ?? hi, hi), lo);
+      return `<div class="aif-sec"><label>${label} <span class="aif-val" data-val="${key}"></span></label>
+        <div class="aif-range" data-key="${key}" data-lo="${lo}" data-hi="${hi}">
+          <div class="aif-rtrack"></div><div class="aif-rfill"></div>
+          <input type="range" min="${lo}" max="${hi}" step="1" value="${v0}" data-i="0">
+          <input type="range" min="${lo}" max="${hi}" step="1" value="${v1}" data-i="1">
+        </div>
+        ${hint ? `<div class="aif-rhint"><span>${hint.split("|")[0]}</span><span>${hint.split("|")[1] || ""}</span></div>` : ""}
+      </div>`;
+    };
     const genreList = fac.genres.filter(([g]) => !gSearch || g.includes(gSearch.toLowerCase())).slice(0, 120);
     const moods = [...fac.moods].sort((x, y) => {
       const ix = MOOD_ORDER.indexOf(x[0]), iy = MOOD_ORDER.indexOf(y[0]);
@@ -1302,16 +1505,15 @@
       <div class="aif-sec"><label>BPM</label>
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
           .map(([t, lo, hi]) => `<button class="aif-chip ${f.bpm[0] === lo && f.bpm[1] === hi ? "inc" : ""}" data-k="bpmp" data-lo="${lo ?? ""}" data-hi="${hi ?? ""}">${t}</button>`).join("")}</div>
-        <div class="aif-row">
-          <input class="aif-in" data-r="bpm" data-i="0" type="number" placeholder="${fac.bpm[0] ?? "最小"}" value="${f.bpm[0] ?? ""}"><span>–</span>
-          <input class="aif-in" data-r="bpm" data-i="1" type="number" placeholder="${fac.bpm[1] ?? "最大"}" value="${f.bpm[1] ?? ""}">
-          <label class="aif-chk"><input type="checkbox" data-a="half" ${f.bpmHalfDouble ? "checked" : ""}>含半速/倍速</label>
-        </div></div>
-      ${rangeRow("energy", "能量（0–100）")}
-      ${rangeRow("valence", "情绪值（0 = 忧郁暗黑，100 = 开心）")}
-      ${rangeRow("dance", "舞动性（0–100）")}
-      ${rangeRow("year", "发行年份", [fac.year[0] ?? "从", fac.year[1] ?? "到"])}
-      ${rangeRow("popularity", "热度（0–100，越低越冷门）")}
+        ${rangeRow("bpm", "").replace('<div class="aif-sec"><label> ', '<div><label> ')}
+        <label class="aif-chk"><input type="checkbox" data-a="half" ${f.bpmHalfDouble ? "checked" : ""}>含半速/倍速</label>
+      </div>
+      ${rangeRow("energy", "能量", "低能量|高能量")}
+      ${rangeRow("valence", "情绪值", "忧郁暗黑|开心")}
+      ${rangeRow("dance", "舞动性", "不适合跳|很适合跳")}
+      ${rangeRow("acoustic", "原声度", "电子|原声乐器")}
+      ${rangeRow("year", "发行年份")}
+      ${rangeRow("popularity", "热度", "冷门|热门")}
       <div class="aif-sec"><label>人声</label>
         <select class="aif-in" data-a="vocal">
           <option value="any" ${f.vocal === "any" ? "selected" : ""}>不限</option>
@@ -1360,8 +1562,27 @@
         };
       }
     });
-    body.querySelectorAll("[data-r]").forEach((el) => {
-      el.oninput = () => { const v = el.value === "" ? null : Number(el.value); f[el.dataset.r][Number(el.dataset.i)] = v; changed(); };
+    body.querySelectorAll(".aif-range").forEach((box) => {
+      const key = box.dataset.key, lo = Number(box.dataset.lo), hi = Number(box.dataset.hi);
+      const [a, b] = box.querySelectorAll('input[type="range"]');
+      const fill = box.querySelector(".aif-rfill");
+      const val = body.querySelector(`[data-val="${key}"]`);
+      const paint = () => {
+        const x = Number(a.value), y = Number(b.value);
+        fill.style.left = `${((x - lo) / (hi - lo)) * 100}%`;
+        fill.style.right = `${100 - ((y - lo) / (hi - lo)) * 100}%`;
+        if (val) val.textContent = x <= lo && y >= hi ? "不限" : `${x} – ${y}`;
+      };
+      const onMove = (which) => () => {
+        if (Number(a.value) > Number(b.value)) { if (which === 0) a.value = b.value; else b.value = a.value; }
+        const x = Number(a.value), y = Number(b.value);
+        f[key] = [x <= lo ? null : x, y >= hi ? null : y];
+        a.style.zIndex = which === 0 ? 3 : 2;
+        paint(); changed();
+        if (key === "bpm") body.querySelectorAll('[data-k="bpmp"]').forEach((c) => c.classList.remove("inc"));
+      };
+      a.oninput = onMove(0); b.oninput = onMove(1);
+      paint();
     });
     const gs = body.querySelector('[data-a="gsearch"]');
     gs.oninput = debounce(() => {
@@ -1521,7 +1742,9 @@
         ${src("srcReccoBeats", "ReccoBeats（补漏）", "Spotify 拿不到的歌用它补，免费、不需要 Key。")}
       </div>
       <div class="aif-sec"><span class="aif-lbl">风格 / 氛围标签来源</span>
+        ${src("srcSpotifyTrack", "Spotify（单曲风格）", "Spotify 自己给每首歌的分类，按单曲，快，不需要 Key。")}
         ${src("srcSpotifyArtist", "Spotify（艺人风格）", "按艺人给风格，快。Spotify 若限制这个接口会自动跳过。")}
+        ${src("srcEveryNoise", "EveryNoise（艺人细分风格）", "非常细的流派名。EveryNoise 已停更，通过 Sort-Play 作者的公开服务查询，只发送艺人 ID。")}
         ${src("srcLastfmArtist", "Last.fm（艺人标签）", "社区标签，风格和氛围都有，需要 Last.fm API Key。")}
         ${src("srcLastfmTrack", "Last.fm（单曲标签）", "按每首歌打标签，更准但请求多，需要 API Key。")}
         ${src("srcDeezer", "Deezer（专辑风格 + BPM 补充）", "大类风格较粗；经 Spicetify 官方 CORS 代理访问。")}
