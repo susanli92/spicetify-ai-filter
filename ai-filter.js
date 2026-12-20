@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.1
+// VERSION: 0.8.2
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.1";
+  const VERSION = "0.8.2";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1624,7 +1624,8 @@
     let last = null;
     try {
       for (let i = 0; i < frames.size(); i++) {
-        last = ex.compute(ex.vectorToArray(frames.get(i)));
+        const v = frames.get(i);
+        try { last = ex.compute(ex.vectorToArray(v)); } finally { try { v.delete(); } catch (_) {} }
         mel.push(last.melSpectrum);
         if (i % 120 === 119) await sleep(0);
       }
@@ -1633,7 +1634,24 @@
   }
   const colAvg = (rows) => rows[0].map((_, j) => rows.reduce((sum, r) => sum + r[j], 0) / rows.length);
   // 返回 { styles: [[风格, 分数]...], mood: {happy, sad, relaxed, aggressive} }
-  async function essentiaAnalyzeBytes(bytes) {
+  // Essentia 引擎同一时间只跑一首；出错（比如内存坏了）就重建引擎再试一次
+  let essQueue = Promise.resolve();
+  function essentiaAnalyzeBytes(bytes) {
+    const run = essQueue.then(async () => {
+      try { return await essentiaAnalyzeOnce(bytes); }
+      catch (e) {
+        if (/RuntimeError|wasm|memory|abort|unreachable/i.test(String(e?.message || e))) {
+          WARN("Essentia 引擎出错，重建后重试", e);
+          essPromise = null;
+          return await essentiaAnalyzeOnce(bytes);
+        }
+        throw e;
+      }
+    });
+    essQueue = run.catch(() => {});
+    return run;
+  }
+  async function essentiaAnalyzeOnce(bytes) {
     const e = await essentiaInit();
     const audio = await decodeTo16k(bytes);
     if (audio.length < 16000 * 5) return null;
