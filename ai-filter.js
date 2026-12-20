@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.2
+// VERSION: 0.8.4
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.2";
+  const VERSION = "0.8.4";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -82,6 +82,7 @@
     openaiAudioModel: "",       // 留空 = gpt-6.3-astra
     openaiTagEffort: "",        // 打标签的思考强度 low/medium/high（空 = 模型默认）
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
+    nowBarFull: true,           // 标签条显示完整内容（情绪/场景/风格/音色），关掉只显示一行
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
   };
   const DEFAULT_MODELS = {
@@ -1735,8 +1736,20 @@
     return (await geminiGenerate([{ text: user }], {}, system)).keywords || [];
   }
 
+  // 当前打标签用的「模型身份」，用来判断一首歌的标签是不是当前模型打的
+  function currentTagModelId() {
+    const p = tagProvider();
+    if (p === "doubao") return `doubao:${tagDoubaoModel()}`;
+    if (p === "openai") return `openai:${(settings.openaiAudioModel || OPENAI_AUDIO_DEFAULT).trim()}`;
+    return `gemini:${(settings.audioModel || AUDIO_MODEL_DEFAULT).trim()}`;
+  }
   // 用选定的 AI 听音频打标签（b64 为空时只按文字推测）
   async function tagWithProvider(ctx, b64, src) {
+    const t = await tagWithProviderRaw(ctx, b64, src);
+    t.model = currentTagModelId();
+    return t;
+  }
+  async function tagWithProviderRaw(ctx, b64, src) {
     if (tagProvider() === "doubao") {
       let text;
       try { text = await doubaoAnalyze(ctx, b64, TAG_SYSTEM, { model: tagDoubaoModel(), noThinking: settings.doubaoTagNoThinking, effort: settings.doubaoTagEffort }); }
@@ -2234,7 +2247,7 @@
   const filters = new Map();  // playlistUri -> filter
   let job = null;             // { cancelled }
   let panelTab = "filter";
-  const ui = { gs: "", q: "", pick: false, seed: null };
+  const ui = { gs: "", q: "", pick: false, seed: null, retagConfirm: null };
   let recResults = [];
 
   /* ------------------------------------------------------------------ *
@@ -2314,7 +2327,12 @@
   .aif-nb-dim{color:#666;font-weight:500}
   .aif-nb-chips{display:flex;flex-wrap:wrap;gap:4px}
   .aif-nb-chip{background:#1ed760;color:#000;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap}
-  .aif-nb-x{position:absolute;right:8px;top:8px;color:#888;font-size:16px;line-height:1;padding:2px}
+  .aif-nowbar.full{max-width:min(620px,60vw);max-height:55vh;overflow:auto;padding:10px 44px 10px 14px}
+  .aif-nb-row{display:flex;gap:8px;align-items:flex-start}
+  .aif-nb-k{flex:0 0 30px;color:#777;font-size:11px;padding-top:3px}
+  .aif-nb-chip.g{background:#ececec;color:#333;font-weight:500}
+  .aif-nb-btns{position:absolute;right:8px;top:6px;display:flex;gap:6px}
+  .aif-nb-x{color:#888;font-size:16px;line-height:1;padding:2px}
   .aif-nb-x:hover{color:#000}
   .aif-sgroup{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px}
   .aif-sgname{flex:0 0 64px;color:#888;font-size:11px;padding-top:5px}
@@ -2825,6 +2843,7 @@
   nowBar.title = "点一下打开「正在听」";
   nowBar.addEventListener("click", (e) => {
     if (e.target.closest("[data-x]")) { settings.showNowBar = false; saveSettings(); renderNowBar(); notify("已隐藏标签条，可以在「正在听」页重新打开"); return; }
+    if (e.target.closest("[data-fold]")) { settings.nowBarFull = !settings.nowBarFull; saveSettings(); renderNowBar(); return; }
     panelTab = "tag";
     if (!panel.isConnected) openPanel(); else renderPanel();
   });
@@ -2846,10 +2865,18 @@
     let html = "";
     if (mine && nowTag.status === "busy") html = `<span class="aif-nb-vibe aif-nb-dim">${esc(nowTag.step || "AI 正在听这首歌…")}</span>`;
     else if (t) {
-      const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
-      html = `${t.vibe ? `<span class="aif-nb-vibe">${esc(t.vibe)}</span>` : ""}<span class="aif-nb-chips">${chips.map((c) => `<span class="aif-nb-chip">${esc(c)}</span>`).join("")}</span>`;
+      const chip = (c, gray) => `<span class="aif-nb-chip${gray ? " g" : ""}">${esc(c)}</span>`;
+      if (settings.nowBarFull) {
+        const row = (k, arr, gray) => (arr && arr.length ? `<div class="aif-nb-row"><span class="aif-nb-k">${k}</span><span class="aif-nb-chips">${arr.map((c) => chip(c, gray)).join("")}</span></div>` : "");
+        html = `${t.vibe ? `<div class="aif-nb-vibe">“${esc(t.vibe)}”</div>` : ""}
+          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${row("音色", t.instruments, true)}`;
+      } else {
+        const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
+        html = `${t.vibe ? `<div class="aif-nb-vibe">${esc(t.vibe)}</div>` : ""}<span class="aif-nb-chips">${chips.map((c) => chip(c)).join("")}</span>`;
+      }
     } else { nowBar.remove(); return; }
-    nowBar.innerHTML = `${html}<span class="aif-nb-x" data-x title="隐藏">×</span>`;
+    nowBar.classList.toggle("full", !!(t && settings.nowBarFull));
+    nowBar.innerHTML = `${html}<span class="aif-nb-btns">${t ? `<span class="aif-nb-x" data-fold title="${settings.nowBarFull ? "收起" : "展开"}">${settings.nowBarFull ? "−" : "+"}</span>` : ""}<span class="aif-nb-x" data-x title="隐藏">×</span></span>`;
     if (!nowBar.isConnected) document.body.appendChild(nowBar);
     positionNowBar();
   }
@@ -2865,7 +2892,11 @@
     const playingArtist = (item?.artists || []).map((x) => x.name).join(", ") || meta.artist_name || "";
     const img = item?.images?.[0]?.url || meta.image_url || "";
     if (item?.uri !== nowTag.uri) refreshNowTag().then(rerenderTagTab);
-    const untagged = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records).filter((r) => !r.aiTags) : [];
+    const scopeList = a ? (isActive(curFilter()) ? a.records.filter((r) => matches(r, curFilter())) : a.records) : [];
+    const untagged = scopeList.filter((r) => !r.aiTags);
+    const curId = currentTagModelId();
+    const notCurrent = scopeList.filter((r) => r.aiTags && r.aiTags.model !== curId);
+    const tagged = scopeList.filter((r) => r.aiTags);
     body.innerHTML = `
       ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要豆包、Gemini 或 OpenAI 的 Key，请先在「设置」里填写。</p>`}
       <div class="aif-row" style="margin-bottom:10px"><span class="aif-note">打标签用</span>
@@ -2890,7 +2921,13 @@
       <div class="aif-sec"><span class="aif-lbl">批量打标签</span>
         ${a ? `<p class="aif-note">${isActive(curFilter()) ? "当前筛选结果" : "整个歌单"}里还有 <b>${untagged.length}</b> 首没有 AI 标签。
           每首调用 1 次 AI（${PROVIDER_NAME[tagProvider()]}），会一首一首慢慢来，遇到频率限制会自动等待。</p>
-          ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}`
+          ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}
+          ${!tagJob && tagged.length ? `<div class="aif-lbl" style="margin-top:8px">重新打标签（会覆盖旧标签，按次数收费）</div>
+            <div class="aif-row">
+              <button class="aif-ghost" data-a="retagOther" ${!hasKey || !notCurrent.length ? "disabled" : ""}>${ui.retagConfirm === "other" ? `确定重打 ${notCurrent.length} 首？` : `只重打不是当前模型打的（${notCurrent.length}）`}</button>
+              <button class="aif-ghost" data-a="retagAll" ${!hasKey ? "disabled" : ""}>${ui.retagConfirm === "all" ? `确定全部重打 ${tagged.length} 首？` : `全部重打（${tagged.length}）`}</button>
+            </div>
+            <p class="aif-note">当前模型：${esc(curId.replace(":", " · "))}。点一下会让你再确认一次。中途可以停止，下次接着打。</p>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
       <div class="aif-sec"><span class="aif-lbl">豆包 · 音乐制作分析</span>
@@ -2904,7 +2941,8 @@
       </div>
       <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>
       <label class="aif-chk"><input type="checkbox" data-a="onlysaved" ${settings.autoTagOnlySaved ? "checked" : ""}>只自动分析已收藏的歌（点赞过，或在你的歌单里）</label>
-      <label class="aif-chk"><input type="checkbox" data-a="nowbar" ${settings.showNowBar ? "checked" : ""}>在播放栏上方固定显示标签</label>`;
+      <label class="aif-chk"><input type="checkbox" data-a="nowbar" ${settings.showNowBar ? "checked" : ""}>在播放栏上方固定显示标签</label>
+      <label class="aif-chk"><input type="checkbox" data-a="nowbarfull" ${settings.nowBarFull ? "checked" : ""}>标签条显示完整内容（情绪 / 场景 / 风格 / 音色）</label>`;
     if (isTrackUri(item?.uri) && prodState.uri !== item.uri && !prodState.busy) {
       prodState.uri = item.uri; prodState.result = null; prodState.error = "";
       dbGetMany("tags", [`prod:${idOf(item.uri)}`]).then((m) => {
@@ -2918,6 +2956,7 @@
     body.querySelector('[data-a="auto"]').onchange = (e) => { settings.autoTagPlaying = e.target.checked; saveSettings(); };
     body.querySelector('[data-a="prov"]').onchange = (e) => { settings.tagProvider = e.target.value; saveSettings(); renderPanel(); };
     body.querySelector('[data-a="onlysaved"]')?.addEventListener("change", (e) => { settings.autoTagOnlySaved = e.target.checked; saveSettings(); });
+    body.querySelector('[data-a="nowbarfull"]')?.addEventListener("change", (e) => { settings.nowBarFull = e.target.checked; saveSettings(); renderNowBar(); });
     body.querySelector('[data-a="nowbar"]')?.addEventListener("change", (e) => { settings.showNowBar = e.target.checked; saveSettings(); renderNowBar(); });
     foot.querySelector('[data-a="now"]').onclick = () => runNowTag(!!(nowTag.tags && nowTag.uri === item?.uri)).catch(() => {});
     body.querySelector('[data-a="prod"]')?.addEventListener("click", async () => {
@@ -2941,9 +2980,16 @@
     });
     foot.querySelector('[data-a="stop"]')?.addEventListener("click", () => { if (tagJob) tagJob.cancelled = true; });
     foot.querySelector('[data-a="batch"]')?.addEventListener("click", () => runBatchTag(uri, untagged));
+    const confirmRetag = (key, list) => {
+      if (ui.retagConfirm !== key) { ui.retagConfirm = key; renderPanel(); setTimeout(() => { if (ui.retagConfirm === key) { ui.retagConfirm = null; rerenderTagTab(); } }, 6000); return; }
+      ui.retagConfirm = null;
+      runBatchTag(uri, list, true);
+    };
+    body.querySelector('[data-a="retagOther"]')?.addEventListener("click", () => confirmRetag("other", notCurrent));
+    body.querySelector('[data-a="retagAll"]')?.addEventListener("click", () => confirmRetag("all", tagged));
   }
 
-  async function runBatchTag(uri, list) {
+  async function runBatchTag(uri, list, force = false) {
     if (tagJob) return;
     tagJob = { cancelled: false, done: 0, total: list.length, msg: "" };
     const job = tagJob;
@@ -2954,7 +3000,7 @@
       if (job.cancelled) break;
       job.msg = `${r.name}`;
       rerenderTagTab();
-      try { await tagTrack(r.uri); fails = 0; rateWaits = 0; }
+      try { await tagTrack(r.uri, { force }); fails = 0; rateWaits = 0; }
       catch (e) {
         WARN("打标签失败", r.name, e);
         if (isDoubaoQuotaStop(e.code)) { notify("批量打标签停止：" + e.message, true); job.stopReason = e.message; break; }
@@ -3181,7 +3227,7 @@
     }));
     cmpModal.querySelectorAll("[data-save]").forEach((b) => (b.onclick = async () => {
       const r = cmpState.results.find((x) => x.conf.id === b.dataset.save);
-      const tags = { ...r.tags, by: r.conf.label };
+      const tags = { ...r.tags, by: r.conf.label, model: r.conf.model ? `${r.conf.prov}:${r.conf.model}` : (r.conf.prov === "gemini" ? `gemini:${AUDIO_MODEL_DEFAULT}` : "") };
       await dbSetMany("tags", [[idOf(cmpState.uri), tags]]);
       learnSceneKeys(tags.sceneKeys);
       applyTagsToAnalyses(cmpState.uri, tags);
