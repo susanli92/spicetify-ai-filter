@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.4.0
+// VERSION: 0.4.1
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.4.0";
+  const VERSION = "0.4.1";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1248,7 +1248,7 @@
     const system = [
       "你是音乐歌单筛选助手。把用户的自然语言需求转换成筛选条件 JSON。只能使用给出的可选值。",
       "输出格式（字段都可省略，省略表示不限）：",
-      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"scenes":[...],"keys":[...Camelot],"bpm":[min,max],"bpmHalfDouble":bool,',
+      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"scenes":[...],"bpm":[min,max],"bpmHalfDouble":bool,',
       '"energy":[min,max],"dance":[min,max],"valence":[min,max],"acoustic":[min,max],"year":[min,max],"popularity":[min,max],"vocal":"any|instrumental|vocal","artists":[...],"text":"",',
       '"needPick":bool,"explain":"一句中文说明"}',
       "energy/dance/valence/acoustic/popularity 都是 0-100（acoustic=原声度，高=原声乐器多、电子少）；valence 高=开心，低=忧郁/暗。用 null 表示一端不限，如 [120,null]。",
@@ -1260,7 +1260,6 @@
       `可选风格（出现次数）：${facets.genres.slice(0, 200).map(([g, n]) => `${g}(${n})`).join(", ")}`,
       `可选情绪/氛围：${facets.moods.map(([m]) => m).join(", ")}`,
       facets.scenes.length ? `可选场景（AI 听歌标签，只有部分歌有）：${facets.scenes.slice(0, 150).map(([m]) => m).join(", ")}` : "",
-      `可选调性（Camelot）：${facets.keys.map(([k]) => k).join(", ")}`,
       `BPM 范围：${facets.bpm.join("-")}；年份范围：${facets.year.join("-")}`,
       `今天是 ${new Date().toISOString().slice(0, 10)}。`,
     ].join("\n");
@@ -1744,6 +1743,12 @@
   .aif-md p{margin:4px 0}
   .aif-md ul{margin:4px 0;padding-left:18px}
   .aif-md code{background:#2a2a2a;padding:0 4px;border-radius:3px}
+  .aif-hrow{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  .aif-hrow>label{margin:0;font-weight:700;color:#ddd}
+  .aif-sel{display:inline-flex;gap:4px}
+  .aif-mini{background:#2a2a2a;border:1px solid #3a3a3a;color:#ddd;border-radius:999px;padding:2px 10px;font-size:11px;cursor:pointer}
+  .aif-mini:hover{border-color:#aaa}
+  .aif-mini:disabled{opacity:.4;cursor:default}
   .aif-vibe{font-size:14px;color:#fff;margin:8px 0 10px;line-height:1.5}
   .aif-tab{font-size:12px}
   .aif-rhint{display:flex;justify-content:space-between;color:#777;font-size:11px;margin:2px 8px 0}
@@ -1907,6 +1912,9 @@
     const f = curFilter();
     const fac = a.facets;
     const gSearch = ui.gs;
+    const selBtns = (kind, nVisible, nSelected) => nVisible
+      ? `<span class="aif-sel"><button class="aif-mini" data-sel="${kind}:all">全选</button><button class="aif-mini" data-sel="${kind}:none" ${nSelected ? "" : "disabled"}>清空</button></span>`
+      : "";
     const chip = (val, n, state, kind) =>
       `<button class="aif-chip ${state}" data-k="${kind}" data-v="${esc(val)}">${esc(val)}${n != null ? `<small>${n}</small>` : ""}</button>`;
     // 双滑块：两端拉到底 = 不限
@@ -1953,11 +1961,13 @@
         </div>
         <div class="aif-row" style="margin-bottom:6px">
           <select class="aif-in" data-a="gmode"><option value="any" ${f.genreMode === "any" ? "selected" : ""}>满足任一风格</option><option value="all" ${f.genreMode === "all" ? "selected" : ""}>同时满足全部</option></select>
+          <span style="flex:1"></span>
+          ${selBtns("genre", genreList.length, f.genres.length + f.genresExclude.length)}
         </div>
         <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>
       </div>
-      <div class="aif-sec"><label>氛围 / 情绪</label><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
-      <div class="aif-sec"><label>场景 <span class="aif-note">AI 听歌标签，已分析 ${fac.tagged}/${a.records.length} 首</span></label>
+      <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
+      <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">AI 听歌标签，已分析 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", Math.min(fac.scenes.length, 80), f.scenes.length) : ""}</div>
         ${fac.scenes.length ? `<div class="aif-chips">${fac.scenes.slice(0, 80).map(([m, n]) => chip(m, n, f.scenes.includes(m) ? "inc" : "", "scene")).join("")}</div>` : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动分析」正常听歌。</p>`}
       </div>
       <div class="aif-sec"><label>BPM</label>
@@ -1978,11 +1988,8 @@
           <option value="instrumental" ${f.vocal === "instrumental" ? "selected" : ""}>纯音乐</option>
           <option value="vocal" ${f.vocal === "vocal" ? "selected" : ""}>有人声</option>
         </select></div>
-      <div class="aif-sec"><label>调性（Camelot，DJ 混音用）</label><div class="aif-chips">${fac.keys.map(([k, n]) => chip(k, n, f.keys.includes(k) ? "inc" : "", "key")).join("")}</div></div>
-      <div class="aif-sec"><label>艺人 / 关键词</label>
-        <input class="aif-in w" data-a="artists" placeholder="艺人名，多个用逗号分隔" value="${esc(f.artists.join(", "))}" style="margin-bottom:6px">
-        <input class="aif-in w" data-a="text" placeholder="歌名 / 艺人 / 专辑里包含…" value="${esc(f.text)}">
-      </div>
+      ${f.keys.length || f.artists.length || f.text ? `<p class="aif-warn">AI 筛选还加了这些条件：${esc([f.keys.length ? "调性 " + f.keys.join("/") : "", f.artists.length ? "艺人 " + f.artists.join("/") : "", f.text ? "关键词 " + f.text : ""].filter(Boolean).join("；"))}
+        <button class="aif-ghost" data-a="clearhidden" style="padding:2px 10px;font-size:11px">去掉</button></p>` : ""}
       <p class="aif-note">筛选结果会直接显示在当前歌单里，点播放也只播筛选出的歌，不会新建歌单、也不会改动歌单本身。</p>`;
     const n = a.records.filter((r) => matches(r, f)).length;
     const active = isActive(f);
@@ -2054,8 +2061,21 @@
     body.querySelector('[data-a="gmode"]').onchange = (e) => { f.genreMode = e.target.value; changed(); };
     body.querySelector('[data-a="half"]').onchange = (e) => { f.bpmHalfDouble = e.target.checked; changed(); };
     body.querySelector('[data-a="vocal"]').onchange = (e) => { f.vocal = e.target.value; changed(); };
-    body.querySelector('[data-a="artists"]').oninput = (e) => { f.artists = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean); changed(); };
-    body.querySelector('[data-a="text"]').oninput = (e) => { f.text = e.target.value.trim(); changed(); };
+    body.querySelector('[data-a="clearhidden"]')?.addEventListener("click", () => { f.keys = []; f.artists = []; f.text = ""; renderPanel(); apply(); });
+    body.querySelectorAll("[data-sel]").forEach((el) => {
+      el.onclick = () => {
+        const [kind, op] = el.dataset.sel.split(":");
+        const visible = kind === "genre" ? genreList.map(([g]) => g) : kind === "mood" ? moods.map(([m]) => m) : fac.scenes.slice(0, 80).map(([m]) => m);
+        if (kind === "genre") {
+          if (op === "all") { f.genres = [...new Set([...f.genres, ...visible])]; f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
+          else { f.genres = f.genres.filter((g) => !visible.includes(g)); f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
+        } else {
+          const key = kind === "mood" ? "moods" : "scenes";
+          f[key] = op === "all" ? [...new Set([...f[key], ...visible])] : f[key].filter((m) => !visible.includes(m));
+        }
+        renderPanel(); apply();
+      };
+    });
     body.querySelector('[data-a="bgstop"]')?.addEventListener("click", () => { if (job) job.cancelled = true; });
     body.querySelectorAll("[data-src]").forEach((el) => {
       el.onclick = () => {
