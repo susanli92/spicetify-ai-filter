@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.8.7
+// VERSION: 0.8.8
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.8.7";
+  const VERSION = "0.8.8";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -822,6 +822,29 @@
     r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
   }
 
+  // 音色/乐器归类：AI 写法五花八门，按关键词归到大类；归不进去的保留原词
+  const INSTR_GROUPS = [
+    ["钢琴", ["钢琴", "piano"]], ["电钢琴", ["电钢", "rhodes", "wurli"]], ["风琴", ["风琴", "organ"]],
+    ["木吉他", ["木吉他", "原声吉他", "民谣吉他", "古典吉他", "acoustic guitar"]], ["电吉他", ["电吉他", "失真吉他", "electric guitar"]],
+    ["贝斯", ["贝斯", "bass", "低音"]], ["808", ["808"]],
+    ["合成器", ["合成", "synth", "琶音", "pad", "铺底", "lead", "主音"]],
+    ["弦乐", ["弦乐", "提琴", "string"]], ["管乐", ["萨克斯", "小号", "长号", "圆号", "长笛", "单簧管", "管乐", "铜管", "brass", "sax"]],
+    ["鼓组", ["鼓", "drum", "kick", "踩镲", "镲", "hi-hat", "hihat", "clap", "拍手"]],
+    ["打击乐", ["打击", "沙锤", "康加", "铃鼓", "牛铃", "percussion"]],
+    ["人声切片", ["人声切片", "切片人声", "vocal chop"]], ["采样", ["采样", "sample"]],
+    ["音效 / 氛围", ["音效", "环境声", "白噪", "噪音", "fx", "riser", "氛围"]],
+    ["民族乐器", ["古筝", "二胡", "琵琶", "笛子", "箫", "扬琴", "西塔", "sitar", "koto", "卡林巴", "kalimba"]],
+  ];
+  function instrKeysOf(list) {
+    const out = new Set();
+    for (const raw of list || []) {
+      const t = String(raw).toLowerCase();
+      let hit = false;
+      for (const [g, kws] of INSTR_GROUPS) if (kws.some((k) => t.includes(k))) { out.add(g); hit = true; }
+      if (!hit && t.trim()) out.add(String(raw).trim());
+    }
+    return [...out];
+  }
   const MOOD_SOURCES = [["ai", "AI 听歌"], ["data", "Spotify 音频数据"], ["tags", "平台标签"]];
   function recomputeMoods(r) {
     const sel = Array.isArray(settings.moodSources) && settings.moodSources.length ? settings.moodSources : null;
@@ -856,6 +879,7 @@
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
     r.sceneKeys = sceneKeysOf(r.scenes, r.aiTags?.sceneKeys);
+    r.instrKeys = instrKeysOf(r.aiTags?.instruments);
     recomputeGenres(r);
     r.moodsBy = { ai: [...moodAi], data: moodData, tags: [...moodTags] };
     recomputeMoods(r);
@@ -1387,7 +1411,7 @@
    * ------------------------------------------------------------------ */
   const emptyFilter = () => ({
     genres: [], genresExclude: [], genreMode: "any",
-    moods: [], scenes: [], keys: [],
+    moods: [], scenes: [], keys: [], instruments: [],
     bpm: [null, null], bpmHalfDouble: false,
     energy: [null, null], dance: [null, null], valence: [null, null], acoustic: [null, null],
     year: [null, null], popularity: [null, null],
@@ -1402,7 +1426,7 @@
     return true;
   };
   function isActive(f) {
-    return !!(f.genres.length || f.genresExclude.length || f.moods.length || f.scenes.length || f.keys.length || f.text || f.artists.length ||
+    return !!(f.genres.length || f.genresExclude.length || f.moods.length || f.scenes.length || f.instruments?.length || f.keys.length || f.text || f.artists.length ||
       f.vocal !== "any" || f.aiPicked ||
       ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"].some((k) => f[k][0] != null || f[k][1] != null));
   }
@@ -1416,6 +1440,7 @@
     if (f.genresExclude.length && r.genres.some((x) => f.genresExclude.some((w) => x === w || x.includes(w)))) return false;
     if (f.moods.length && !f.moods.some((m) => r.moods.includes(m))) return false;
     if (f.scenes.length && !f.scenes.some((m) => (r.sceneKeys || []).includes(m))) return false;
+    if (f.instruments?.length && !f.instruments.some((m) => (r.instrKeys || []).includes(m))) return false;
     if (f.keys.length && !f.keys.includes(r.camelot)) return false;
     if (f.vocal !== "any" && r.vocal !== f.vocal) return false;
     const t = r.f?.tempo ?? null;
@@ -1440,13 +1465,14 @@
     return true;
   }
   function facetsOf(records) {
-    const genres = new Map(), moods = new Map(), keys = new Map(), scenes = new Map();
+    const genres = new Map(), moods = new Map(), keys = new Map(), scenes = new Map(), instr = new Map();
     let tagged = 0;
     let bpmMin = Infinity, bpmMax = -Infinity, yMin = Infinity, yMax = -Infinity, withF = 0, withG = 0;
     for (const r of records) {
       for (const g of r.genres) genres.set(g, (genres.get(g) || 0) + 1);
       for (const m of r.moods) moods.set(m, (moods.get(m) || 0) + 1);
       for (const sc of r.sceneKeys || []) scenes.set(sc, (scenes.get(sc) || 0) + 1);
+      for (const x of r.instrKeys || []) instr.set(x, (instr.get(x) || 0) + 1);
       if (r.aiTags) tagged++;
       if (r.camelot) keys.set(r.camelot, (keys.get(r.camelot) || 0) + 1);
       if (r.f?.tempo) { bpmMin = Math.min(bpmMin, r.f.tempo); bpmMax = Math.max(bpmMax, r.f.tempo); withF++; }
@@ -1456,6 +1482,8 @@
     const sort = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]);
     return {
       genres: sort(genres), moods: sort(moods), scenes: sort(scenes), tagged,
+      instruments: (() => { const order = INSTR_GROUPS.map(([g]) => g); const all = sort(instr);
+        return [...all.filter(([k]) => order.includes(k)), ...all.filter(([k]) => !order.includes(k))]; })(),
       keys: [...keys.entries()].sort((a, b) => parseInt(a[0]) - parseInt(b[0]) || a[0].localeCompare(b[0])),
       bpm: [isFinite(bpmMin) ? bpmMin : null, isFinite(bpmMax) ? bpmMax : null],
       year: [isFinite(yMin) ? yMin : null, isFinite(yMax) ? yMax : null],
@@ -1515,7 +1543,7 @@
     const system = [
       "你是音乐歌单筛选助手。把用户的自然语言需求转换成筛选条件 JSON。只能使用给出的可选值。",
       "输出格式（字段都可省略，省略表示不限）：",
-      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"scenes":[...],"bpm":[min,max],"bpmHalfDouble":bool,',
+      '{"genres":[...],"genresExclude":[...],"genreMode":"any|all","moods":[...],"scenes":[...],"instruments":[...],"bpm":[min,max],"bpmHalfDouble":bool,',
       '"energy":[min,max],"dance":[min,max],"valence":[min,max],"acoustic":[min,max],"year":[min,max],"popularity":[min,max],"vocal":"any|instrumental|vocal","artists":[...],"text":"",',
       '"needPick":bool,"explain":"一句中文说明"}',
       "energy/dance/valence/acoustic/popularity 都是 0-100（acoustic=原声度，高=原声乐器多、电子少）；valence 高=开心，低=忧郁/暗。用 null 表示一端不限，如 [120,null]。",
@@ -1526,6 +1554,7 @@
       `用户需求：${query}`,
       `可选风格（出现次数）：${facets.genres.slice(0, 200).map(([g, n]) => `${g}(${n})`).join(", ")}`,
       `可选情绪/氛围：${facets.moods.map(([m]) => m).join(", ")}`,
+      facets.instruments?.length ? `可选音色/乐器（AI 听歌标签，只有部分歌有）：${facets.instruments.map(([m]) => m).join(", ")}` : "",
       facets.scenes.length ? `可选场景关键词（AI 听歌标签，只有部分歌有）：${facets.scenes.map(([m]) => m).join(", ")}` : "",
       `BPM 范围：${facets.bpm.join("-")}；年份范围：${facets.year.join("-")}`,
       `今天是 ${new Date().toISOString().slice(0, 10)}。`,
@@ -1539,6 +1568,7 @@
     f.genreMode = out.genreMode === "all" ? "all" : "any";
     f.moods = arr(out.moods);
     f.scenes = arr(out.scenes);
+    f.instruments = arr(out.instruments);
     f.keys = arr(out.keys);
     for (const k of ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"]) f[k] = rng(out[k]);
     f.bpmHalfDouble = !!out.bpmHalfDouble;
@@ -2608,6 +2638,8 @@
       </div>
       <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div>
         <div class="aif-srcrow"><span class="aif-note">来源：</span>${moodSrcChips}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
+      <div class="aif-sec"><div class="aif-hrow"><label>音色 / 乐器 <span class="aif-note">来自 AI 听歌标签 · 满足任一</span></label>${fac.instruments.length ? selBtns("inst", fac.instruments.length, (f.instruments || []).length) : ""}</div>
+        <div class="aif-chips">${fac.instruments.map(([m, n]) => chip(m, n, (f.instruments || []).includes(m) ? "inc" : "", "inst")).join("") || '<span class="aif-note">还没有 AI 标签，先去「正在听」批量打标签</span>'}</div></div>
       <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : ""}</div>
         ${fac.scenes.length || uncovered.length ? [...SCENE_GROUPS, ["新增", learnedList()]].map(([gname, keys]) => {
           const present = keys.map(([k]) => [k, sceneCount.get(k)]).filter(([, n]) => n);
@@ -2660,6 +2692,7 @@
           else { f.genres.push(v); f.genresExclude = f.genresExclude.filter((x) => x !== v); }
         } else if (k === "mood") f.moods = f.moods.includes(v) ? f.moods.filter((x) => x !== v) : [...f.moods, v];
         else if (k === "scene") f.scenes = f.scenes.includes(v) ? f.scenes.filter((x) => x !== v) : [...f.scenes, v];
+        else if (k === "inst") { f.instruments = f.instruments || []; f.instruments = f.instruments.includes(v) ? f.instruments.filter((x) => x !== v) : [...f.instruments, v]; }
         else if (k === "key") f.keys = f.keys.includes(v) ? f.keys.filter((x) => x !== v) : [...f.keys, v];
         else if (k === "bpmp") {
           const lo = el.dataset.lo === "" ? null : Number(el.dataset.lo), hi = el.dataset.hi === "" ? null : Number(el.dataset.hi);
@@ -2737,12 +2770,13 @@
     body.querySelectorAll("[data-sel]").forEach((el) => {
       el.onclick = () => {
         const [kind, op] = el.dataset.sel.split(":");
-        const visible = kind === "genre" ? genreList.map(([g]) => g) : kind === "mood" ? moods.map(([m]) => m) : fac.scenes.map(([m]) => m);
+        const visible = kind === "genre" ? genreList.map(([g]) => g) : kind === "mood" ? moods.map(([m]) => m) : kind === "inst" ? fac.instruments.map(([m]) => m) : fac.scenes.map(([m]) => m);
         if (kind === "genre") {
           if (op === "all") { f.genres = [...new Set([...f.genres, ...visible])]; f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
           else { f.genres = f.genres.filter((g) => !visible.includes(g)); f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
         } else {
-          const key = kind === "mood" ? "moods" : "scenes";
+          const key = kind === "mood" ? "moods" : kind === "inst" ? "instruments" : "scenes";
+          f[key] = f[key] || [];
           f[key] = op === "all" ? [...new Set([...f[key], ...visible])] : f[key].filter((m) => !visible.includes(m));
         }
         renderPanel(); apply();
