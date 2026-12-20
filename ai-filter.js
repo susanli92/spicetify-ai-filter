@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.9
+// VERSION: 0.5.10
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.9";
+  const VERSION = "0.5.10";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1279,9 +1279,8 @@
       await base({ uri: ctxUri, url: `context://${ctxUri}`, pages: [{ items: order }] }, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 } });
       notify(`正在播放筛选结果：${order.length} 首${shuffle ? "（随机）" : ""}`);
     } catch (e) {
-      WARN("按上下文播放失败，改用播放 + 队列", e);
-      await playTracks(order.slice(0, 300).map((t) => t.uri));
-      if (order.length > 300) notify("只加入了前 300 首到队列", true);
+      WARN("播放筛选结果失败", e);
+      notify("没能直接播放筛选结果（不会往你的队列里塞歌）。可以试试点歌单里的某首歌开始播放。", true);
     }
   }
 
