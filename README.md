@@ -47,7 +47,7 @@ iwr -useb https://raw.githubusercontent.com/susanli92/spicetify-ai-filter/main/u
 
 ## 已知限制
 
-- 目前只支持普通歌单，「已点赞的歌曲」页面暂不支持。
+- 支持普通歌单和「已点赞的歌曲」。
 - 与 Sort-Play 的"视图排序"同时使用可能互相覆盖，用本插件筛选时建议先关掉它。
 - 依赖 Spotify 客户端内部接口，Spotify 更新后可能需要修复。出问题请开 Issue，附上 DevTools 控制台里带 `[AI Filter]` 的报错。
 

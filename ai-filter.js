@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.5.7
+// VERSION: 0.5.8
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.5.7";
+  const VERSION = "0.5.8";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1122,7 +1122,37 @@
   let prevGetPlaylist = PlaylistAPI.getPlaylist ? PlaylistAPI.getPlaylist.bind(PlaylistAPI) : null;
   let prevPlay = Platform.PlayerAPI?.play ? Platform.PlayerAPI.play.bind(Platform.PlayerAPI) : null;
 
+  // 「已点赞的歌曲」：Spotify 内部当成一个特殊歌单，编号有好几种写法，统一成一个
+  const LIKED = "spotify:user:@me:collection";
+  const canon = (u) => (typeof u === "string" && (/^spotify:user:[^:]+:collection$/.test(u) || u === "spotify:collection:tracks") ? LIKED : u);
+  async function likedContextUri() {
+    try {
+      const name = Platform.username || (await Platform.UserAPI?.getUser?.())?.username;
+      if (name) return `spotify:user:${name}:collection`;
+    } catch (_) {}
+    return LIKED;
+  }
+
   async function fetchAllRaw(uri, options) {
+    if (uri === LIKED && !options) {
+      try {
+        const r = await prevGetContents(LIKED);
+        if (Array.isArray(r?.items) && r.items.length) {
+          const items = [...r.items];
+          const total = typeof r.totalLength === "number" ? r.totalLength : items.length;
+          while (items.length < total) {
+            const page = await prevGetContents(LIKED, { offset: items.length, limit: 500 });
+            if (!page?.items?.length) break;
+            items.push(...page.items);
+          }
+          return items;
+        }
+      } catch (_) {}
+      try {
+        const lib = await Platform.LibraryAPI.getTracks({ limit: Number.MAX_SAFE_INTEGER });
+        return lib?.items || [];
+      } catch (_) { return []; }
+    }
     const base = options ? { ...options } : null;
     if (base) { delete base.offset; delete base.limit; }
     const first = base ? await prevGetContents(uri, { ...base, offset: 0, limit: 10000 }) : await prevGetContents(uri);
@@ -1162,9 +1192,9 @@
     if (!PlaylistAPI.getContents.__aif) {
     prevGetContents = PlaylistAPI.getContents.bind(PlaylistAPI);
     PlaylistAPI.getContents = async function (uri, options) {
-      if (typeof uri === "string" && viewFilters.has(uri)) {
+      if (typeof uri === "string" && viewFilters.has(canon(uri))) {
         try {
-          const items = await filteredItems(uri, options);
+          const items = await filteredItems(canon(uri), options);
           const offset = typeof options?.offset === "number" ? options.offset : 0;
           const limit = typeof options?.limit === "number" ? options.limit : items.length;
           return { items: items.slice(offset, offset + limit), totalLength: items.length, unfilteredTotalLength: items.length, offset, limit };
@@ -1179,9 +1209,9 @@
       prevGetPlaylist = PlaylistAPI.getPlaylist.bind(PlaylistAPI);
       PlaylistAPI.getPlaylist = async function (uri, metaOpts, contentsOpts) {
         const res = await prevGetPlaylist(uri, metaOpts, contentsOpts);
-        if (res?.contents && typeof uri === "string" && viewFilters.has(uri)) {
+        if (res?.contents && typeof uri === "string" && viewFilters.has(canon(uri))) {
           try {
-            const items = await filteredItems(uri, contentsOpts);
+            const items = await filteredItems(canon(uri), contentsOpts);
             const offset = typeof contentsOpts?.offset === "number" ? contentsOpts.offset : 0;
             const limit = typeof contentsOpts?.limit === "number" ? contentsOpts.limit : items.length;
             return { ...res, contents: { ...res.contents, items: items.slice(offset, offset + limit), totalLength: items.length, unfilteredTotalLength: items.length, offset, limit } };
@@ -1196,8 +1226,8 @@
       prevPlay = Platform.PlayerAPI.play.bind(Platform.PlayerAPI);
       Platform.PlayerAPI.play = async function (context, origin, options) {
         const ctxUri = typeof context === "string" ? context : context?.uri;
-        if (typeof ctxUri === "string" && viewFilters.has(ctxUri) && !(typeof context === "object" && context?.pages)) {
-          const st = viewFilters.get(ctxUri);
+        if (typeof ctxUri === "string" && viewFilters.has(canon(ctxUri)) && !(typeof context === "object" && context?.pages)) {
+          const st = viewFilters.get(canon(ctxUri));
           const items = st.cache.get(st.lastKey) || st.cache.get("");
           if (items?.length) {
             const ctx = typeof context === "string" ? { uri: ctxUri } : { ...context };
@@ -1244,7 +1274,8 @@
     }
     try {
       const base = prevPlay || Platform.PlayerAPI.play.bind(Platform.PlayerAPI);
-      await base({ uri, url: `context://${uri}`, pages: [{ items: order }] }, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 } });
+      const ctxUri = uri === LIKED ? await likedContextUri() : uri;
+      await base({ uri: ctxUri, url: `context://${ctxUri}`, pages: [{ items: order }] }, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 } });
       notify(`正在播放筛选结果：${order.length} 首${shuffle ? "（随机）" : ""}`);
     } catch (e) {
       WARN("按上下文播放失败，改用播放 + 队列", e);
@@ -1255,6 +1286,7 @@
 
   const currentUri = () => {
     const p = Platform.History.location?.pathname || "";
+    if (/^\/collection\/tracks/.test(p)) return LIKED;
     const m = p.match(/^\/playlist\/([A-Za-z0-9]+)/);
     return m ? `spotify:playlist:${m[1]}` : null;
   };
@@ -1279,6 +1311,7 @@
     } catch (_) {}
     if (!invalidated) {
       try { PlaylistAPI.getEvents?.()?.emit?.("update", { uri }); } catch (_) {}
+      if (uri === LIKED) likedContextUri().then((u) => { try { PlaylistAPI.getEvents?.()?.emit?.("update", { uri: u }); } catch (_) {} });
     }
   }
 
@@ -1298,7 +1331,7 @@
   // 歌单增删歌后让缓存失效
   try {
     PlaylistAPI.getEvents?.()?.addListener?.("operation", (evt) => {
-      const uri = (evt?.data || evt)?.uri;
+      const uri = canon((evt?.data || evt)?.uri);
       const st = uri && viewFilters.get(uri);
       if (st) st.cache.clear();
       if (uri && analyses.has(uri)) analyses.get(uri).stale = true;
