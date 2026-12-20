@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.5
+// VERSION: 0.9.6
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.5";
+  const VERSION = "0.9.6";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -138,6 +138,8 @@
           if (!settings[k] && other[k]) settings[k] = other[k];
         }
       }
+      // 以前点 × 会把标签条永久关掉，很多人找不回来：这次升级重新打开一次
+      if (!settings._nbFix1) { settings.showNowBar = true; settings._nbFix1 = true; }
     }
   }
   const saveSettings = () => {
@@ -2913,12 +2915,13 @@
   nowBar.className = "aif-nowbar";
   nowBar.title = "点一下打开「正在听」";
   nowBar.addEventListener("click", (e) => {
-    if (e.target.closest("[data-x]")) { settings.showNowBar = false; saveSettings(); renderNowBar(); notify("已隐藏标签条，可以在「正在听」页重新打开"); return; }
+    if (e.target.closest("[data-x]")) { nowBarHiddenFor = Spicetify.Player?.data?.item?.uri || null; renderNowBar(); notify("这首歌先不显示标签条，换歌后会自动出现。想彻底关掉去「正在听」页取消勾选"); return; }
     if (e.target.closest("[data-fold]")) { settings.nowBarFull = !settings.nowBarFull; saveSettings(); renderNowBar(); return; }
     if (e.target.closest("[data-go]")) { clearTimeout(autoTimer); nowTag.pendingUntil = 0; runNowTag(!!nowTag.tags).catch(() => {}); return; }
     panelTab = "tag";
     if (!panel.isConnected) openPanel(); else renderPanel();
   });
+  let nowBarHiddenFor = null;
   function positionNowBar() {
     if (!nowBar.isConnected) return;
     // 只找真正的播放栏（不要用通用的 footer，页面内容里也有 footer，会把标签条推到屏幕外）
@@ -2935,7 +2938,7 @@
   }
   function renderNowBar() {
     const uri = Spicetify.Player?.data?.item?.uri;
-    if (!settings.showNowBar || !isTaggable(uri)) { nowBar.remove(); return; }
+    if (!settings.showNowBar || !isTaggable(uri) || nowBarHiddenFor === uri) { nowBar.remove(); return; }
     const mine = nowTag.uri === uri;
     const t = mine ? nowTag.tags : null;
     let html = "";
@@ -3454,6 +3457,7 @@
     return `<div class="aif-sec"><span class="aif-lbl">卡顿诊断</span>
       <p class="aif-note">上次关闭/卡死前还没做完的插件操作：${stuck.length ? stuck.map((x) => `<br>· ${esc(x.name)} ${esc(x.info)}（已经跑了 ${Math.round((diagPrev.hb - x.at) / 1000)} 秒）`).join("") : "没有"}</p>
       <p class="aif-note">最近比较慢的插件操作（超过 0.15 秒）：${slow.length ? slow.map((x) => `<br>· ${fmt(x.at)} ${esc(x.name)} ${esc(x.info)} — ${x.ms} 毫秒`).join("") : "没有"}</p>
+      <p class="aif-note">标签条：${(() => { const r = nowBar.getBoundingClientRect(); return `${settings.showNowBar ? "已开启" : "已关闭"} · ${nowBar.isConnected ? `在页面上（左 ${Math.round(r.left)}，上 ${Math.round(r.top)}，${Math.round(r.width)}×${Math.round(r.height)}，窗口高 ${window.innerHeight}）` : "没在页面上"} · 当前歌${nowTag.tags ? "有" : "没有"}标签`; })()}</p>
       <p class="aif-note">Spotify 读歌单用到的接口：${Object.keys(hookHits).length ? Object.entries(hookHits).map(([k, v]) => `${esc(k)} ×${v}`).join("；") : "还没有"}</p>
       <button class="aif-ghost" data-a="copydiag">复制诊断信息</button></div>`;
   }
@@ -3462,6 +3466,7 @@
     body.innerHTML = `<div class="aif-sec"><span class="aif-lbl">列表和播放栏</span>
         <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表加「发行日期」列（点表头按发行日期排序：新→旧→旧→新→原顺序）</label>
         <label class="aif-chk"><input type="checkbox" data-s="showNpInfo" ${settings.showNpInfo ? "checked" : ""}>播放栏歌名旁显示 发行日期 · BPM · 能量，下方显示风格</label>
+        <label class="aif-chk"><input type="checkbox" data-s="showNowBar" ${settings.showNowBar ? "checked" : ""}>播放栏上方显示 AI 标签条（情绪 / 场景 / 风格 / 音色）</label>
       </div>` + diagHtml() + `
       <div class="aif-sec"><span class="aif-lbl">音频数据（BPM / 能量 / 情绪 / 人声 / 调性）</span>
         ${src("srcSpotifyFeatures", "Spotify 音频特征", "客户端内部接口，最全最准，不需要 Key。")}
@@ -3560,9 +3565,10 @@
       settings[el.dataset.s] = el.checked; saveSettings();
       if (el.dataset.s === "showDateColumn") scheduleCols();
       if (el.dataset.s === "showNpInfo") renderNpInfo();
+      if (el.dataset.s === "showNowBar") { nowBarHiddenFor = null; renderNowBar(); }
     }));
     body.querySelector('[data-a="copydiag"]')?.addEventListener("click", () => {
-      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
+      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, nowBar: { on: settings.showNowBar, inPage: nowBar.isConnected, rect: (() => { const r = nowBar.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })(), style: nowBar.getAttribute("style"), vh: window.innerHeight, tagged: !!nowTag.tags, hiddenFor: nowBarHiddenFor }, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
       try { Spicetify.copyToClipboard ? Spicetify.copyToClipboard(txt) : navigator.clipboard.writeText(txt); notify("已复制，粘贴给 Claude 就行"); } catch (_) { notify("复制失败", true); }
     });
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
