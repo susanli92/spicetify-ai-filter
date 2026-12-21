@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.11
+// VERSION: 0.9.12
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.11";
+  const VERSION = "0.9.12";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1849,6 +1849,13 @@
     } catch (e) { WARN("YouTube 搜索失败", e); return null; }
   }
 
+  // 打标签时附上的 Spotify 数据：forAudio=true 只给 BPM 和调性
+  function tagFeatLine(f, forAudio) {
+    if (!f?.tempo) return "";
+    const key = f.key >= 0 ? `${PITCH[f.key]}${f.mode === 1 ? " 大调" : f.mode === 0 ? " 小调" : ""}` : "";
+    const xs = forAudio ? [`BPM ${f.tempo}`, key] : [`BPM ${f.tempo}`, f.energy != null ? `能量 ${f.energy}` : "", f.valence != null ? `情绪值 ${f.valence}（0 最低落，100 最欢快）` : "", f.dance != null ? `舞动性 ${f.dance}` : "", f.acoustic != null ? `原声度 ${f.acoustic}` : "", key];
+    return `Spotify 数据：${xs.filter(Boolean).join("，")}`;
+  }
   const TAG_SYSTEM = [
     "你是资深 DJ 和音乐编辑，擅长用中文描述一首歌给人的感觉。",
     "根据提供的音频（或视频里的音乐）和歌曲信息，输出 JSON：",
@@ -1858,7 +1865,7 @@
     '"vibe":"一句中文，不超过 40 字，说清这首歌整体给人什么感觉、适合什么状态，像跟朋友推荐时会说的话，如「轻快不吵的 house，适合边收拾屋子边跟着晃」。可以顺带提一个最抓耳的声音，但不要写成音色说明。用平实的词，不要文艺腔和比喻套话",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
-    "情绪以你从音频里听到的为准：旋律、和声的明暗、人声的语气、律动的松紧。先根据听感定下整体基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都和它一致。给出的 Spotify 数据（BPM、能量、情绪值等）只是辅助参考，和听感矛盾时以听感为准；没有音频时才主要靠这些数据和歌名推测。",
+    "情绪以你从音频里听到的为准：旋律、和声的明暗、人声的语气、律动的松紧。先根据听感定下整体基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都和它一致。没有音频时才靠给出的数据和歌名推测。",
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
     "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
@@ -1966,18 +1973,19 @@
       const ctx = [
         `歌曲：${info.name || rec?.name || ""} — ${(info.artists || rec?.artists?.map((a) => a.name) || []).join(", ")}${localInfo ? "（用户电脑里的本地音乐文件）" : ""}`,
         info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
-        f?.tempo ? `Spotify 音频数据：${[`BPM ${f.tempo}`, f.energy != null ? `能量 ${f.energy}` : "", f.valence != null ? `情绪值 ${f.valence}（0 最低落，100 最欢快）` : "", f.dance != null ? `舞动性 ${f.dance}` : "", f.acoustic != null ? `原声度 ${f.acoustic}` : "", f.key >= 0 ? `${PITCH[f.key]}${f.mode === 1 ? " 大调" : f.mode === 0 ? " 小调" : ""}` : "", camelotOf(f) ? `Camelot ${camelotOf(f)}` : ""].filter(Boolean).join("，")}` : "",
         rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
       ].filter(Boolean).join("\n");
+      // 有音频时只给 BPM 和调性；能量、情绪值等 Spotify 估算值只在没有音频、只能推测时才给，免得模型照着数字写情绪
+      const ctxAudio = tagFeatLine(f, true) ? `${ctx}\n${tagFeatLine(f, true)}` : ctx;
+      const ctxGuess = tagFeatLine(f, false) ? `${ctx}\n${tagFeatLine(f, false)}` : ctx;
       let tags = null;
 
       onStep("找 30 秒试听片段…");
       const purl = info.previewUrl || (id ? await previewFromEmbed(id) : null);
       const b64 = purl ? await fetchAudioBase64(purl) : null;
-      const ctxE = ctx;
       if (b64) {
         onStep(`${PROVIDER_NAME[tagProvider()]} 正在听试听片段…`);
-        tags = await tagWithProvider(ctxE, b64, "preview");
+        tags = await tagWithProvider(ctxAudio, b64, "preview");
       }
       // YouTube 只有 Gemini 能直接读，所以这一步总是用 Gemini（需要填了 Gemini Key）
       if (!tags && settings.youtubeKey && geminiAudioKey()) {
@@ -1988,7 +1996,7 @@
           const start = Math.min(30, Math.floor(yt.durationSec / 4));
           tags = cleanTags(await geminiGenerate([
             { file_data: { file_uri: yt.url }, video_metadata: { start_offset: `${start}s`, end_offset: `${Math.min(yt.durationSec, start + 90)}s` } },
-            { text: ctx + "\n（这是 YouTube 上的视频，只根据其中的音乐判断，忽略画面）" },
+            { text: ctxAudio + "\n（这是 YouTube 上的视频，只根据其中的音乐判断，忽略画面）" },
           ], { mediaResolution: "MEDIA_RESOLUTION_LOW" }), "youtube");
           tags.youtube = yt.url;
           tags.by = "Gemini";
@@ -1996,7 +2004,7 @@
       }
       if (!tags && settings.tagKnowledgeFallback) {
         onStep("拿不到音频，按歌曲信息推测…");
-        tags = await tagWithProvider(ctxE + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）", null, "guess");
+        tags = await tagWithProvider(ctxGuess + "\n（没有音频，请根据你对这首歌/艺人的了解和以上数据推测）", null, "guess");
       }
       if (!tags) throw new Error(localInfo ? "本地歌曲在 Spotify 曲库里没找到同一首，也没有其他音频来源（可以在设置里填 YouTube Key，或打开「推测」）" : "没拿到这首歌的音频（可以在设置里填 YouTube Key，或打开「推测」）");
       if (matched) tags.matched = { uri: matched.uri, name: matched.name, artists: (matched.artists || []).map((a) => a.name).join(", ") };
@@ -3255,6 +3263,11 @@
     const info = (await fetchTrackInfo(id)) || {};
     const rec = findRecord(uri);
     const f = rec?.f || (await fetchSpotifyFeatures(id));
+    const base = [
+      `歌曲：${info.name || rec?.name || ""} — ${(info.artists || []).join(", ") || rec?.artists?.map((a) => a.name).join(", ") || ""}`,
+      info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
+      rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
+    ].filter(Boolean).join("\n");
     const ctx = [
       `歌曲：${info.name || rec?.name || ""} — ${(info.artists || []).join(", ") || rec?.artists?.map((a) => a.name).join(", ") || ""}`,
       info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
@@ -3263,7 +3276,8 @@
     ].filter(Boolean).join("\n");
     const purl = info.previewUrl || (await previewFromEmbed(id));
     const b64 = purl ? await fetchAudioBase64(purl) : null;
-    return { ctx, b64 };
+    const tl = tagFeatLine(f, !!b64);
+    return { ctx, b64, tagCtx: tl ? `${base}\n${tl}` : base };
   }
   const cmpState = { uri: null, task: "tag", running: false, results: [], picked: null };
   const cmpModal = document.createElement("div");
@@ -3356,6 +3370,7 @@
     let prep;
     try { prep = await buildTrackContext(cmpState.uri); }
     catch (e) { notify("读取歌曲信息失败：" + e.message, true); cmpState.running = false; renderCompare(); return; }
+    if (cmpState.task === "tag") prep = { ...prep, ctx: prep.tagCtx };
     if (!prep.b64) notify("这首歌没有试听片段，各模型只能按歌曲信息推测", true);
     // 依次调用，避免同时打太多请求被限流
     for (const r of cmpState.results) {
