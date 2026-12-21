@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.10
+// VERSION: 0.9.11
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.10";
+  const VERSION = "0.9.11";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1858,7 +1858,7 @@
     '"vibe":"一句中文，不超过 40 字，说清这首歌整体给人什么感觉、适合什么状态，像跟朋友推荐时会说的话，如「轻快不吵的 house，适合边收拾屋子边跟着晃」。可以顺带提一个最抓耳的声音，但不要写成音色说明。用平实的词，不要文艺腔和比喻套话",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
-    "先判断整首歌的情绪基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都要和这个基调一致。基调参考给出的情绪值（valence，0-100，越高越欢快）、能量和风格；30 秒试听可能只是间奏或前奏，不要因为一段旋律或一句歌词就判断出和整首相反的情绪。情绪值高（60 以上）时不要用伤感类的词；情绪值低时也不要硬写成欢快。",
+    "情绪以你从音频里听到的为准：旋律、和声的明暗、人声的语气、律动的松紧。先根据听感定下整体基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都和它一致。给出的 Spotify 数据（BPM、能量、情绪值等）只是辅助参考，和听感矛盾时以听感为准；没有音频时才主要靠这些数据和歌名推测。",
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
     "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
