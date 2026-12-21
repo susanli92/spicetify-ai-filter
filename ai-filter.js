@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.8
+// VERSION: 0.9.9
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.8";
+  const VERSION = "0.9.9";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1762,7 +1762,7 @@
   const recentTagText = [];
   function withRecentHint(ctx) {
     if (!recentTagText.length) return ctx;
-    return `${ctx}\n\n最近几首已经这样写过（这首换个角度和用词，不要雷同）：\n${recentTagText.map((x) => `- ${x}`).join("\n")}`;
+    return `${ctx}\n\n最近几首的描述（只是为了避免用词重复：这首的 vibe 和场景换些说法；情绪和场景的内容仍然只按这首歌本身来判断，不要为了不同而写反）：\n${recentTagText.map((x) => `- ${x}`).join("\n")}`;
   }
   async function tagWithProvider(ctx, b64, src) {
     const t = await tagWithProviderRaw(withRecentHint(ctx), b64, src);
@@ -1855,9 +1855,10 @@
     '{"moods":["3-6 个中文情绪/氛围词，2-4 个字，要能把这首和风格相近的歌区分开，如 忧郁、温暖、躁动、梦幻、性感、紧张、治愈、空灵、怀旧、亢奋"],',
     '"scenes":["3-6 个中文场景，具体一点，如 午后骑车穿过公园、周末早午餐、健身冲刺、日落海边、专注写代码、下雨天窗边、after party；尽量写清时间、天气、地点或在做什么。时间不要默认写夜里：白天、清晨、傍晚同样常见，只有歌真的像夜里才写「深夜」「凌晨」，而且一首歌最多一个夜间场景"],',
     '"sceneKeys":["2-4 个场景关键词，每个 2-4 个字，概括时间/天气/地点/活动，如 海边、雨天、午后、开车、健身房、咖啡馆、天台、露营"],',
-    '"vibe":"一句中文描述，不超过 40 字：先抓住这首歌最有辨识度的一个声音细节（如 闷住的底鼓、忽远忽近的女声、带颗粒感的合成器、拨片很重的木吉他），再说它带来的感觉或画面。用平实具体的词，不堆形容词，不要文艺腔和比喻套话",',
+    '"vibe":"一句中文，不超过 40 字，说清这首歌整体给人什么感觉、适合什么状态，像跟朋友推荐时会说的话，如「轻快不吵的 house，适合边收拾屋子边跟着晃」。可以顺带提一个最抓耳的声音，但不要写成音色说明。用平实的词，不要文艺腔和比喻套话",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
+    "先判断整首歌的情绪基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都要和这个基调一致。基调参考给出的情绪值（valence，0-100，越高越欢快）、能量和风格；30 秒试听可能只是间奏或前奏，不要因为一段旋律或一句歌词就判断出和整首相反的情绪，比如欢快的 dance pop 不要写成惆怅、眷恋。",
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
     "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
