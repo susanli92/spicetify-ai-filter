@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.6
+// VERSION: 0.9.7
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.6";
+  const VERSION = "0.9.7";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -79,14 +79,14 @@
     doubaoTagEffort: "",        // 打标签开思考时的强度 low/medium/high（空 = 模型默认）
     prodProvider: "doubao",     // 制作分析用哪家：doubao / openai / gemini
     openaiProdModel: "",        // 制作分析用的 OpenAI 模型（空 = GPT-6.3 Astra）
-    openaiProdEffort: "",       // OpenAI 制作分析的思考强度（空 = 不思考）
+    openaiProdEffort: "",       // OpenAI 制作分析的思考强度（空 = 不传，接口默认 medium；GPT-6.3 Astra 不支持关掉思考）
     geminiProdModel: "",        // 制作分析用的 Gemini 模型（空 = 默认）
     doubaoProdModel: "",        // 制作分析用的豆包模型（空 = 2.2 Turbo）
     doubaoProdEffort: "high",   // 制作分析的思考强度
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini | openai
     openaiKey: "",              // OpenAI API Key（听音频用）
     openaiAudioModel: "",       // 留空 = gpt-6.3-astra
-    openaiTagEffort: "",        // 打标签的思考强度 low/medium/high（空 = 模型默认）
+    openaiTagEffort: "",        // 打标签的思考强度 low/medium/high（空 = 不传，接口默认 medium）
     showNowBar: true,           // 在播放栏上方固定显示当前歌的标签
     nowBarFull: true,           // 标签条显示完整内容（情绪/场景/风格/音色），关掉只显示一行
     learnedScenes: {},          // 自动学到的场景关键词 { 关键词: [同义词...] }
@@ -1845,12 +1845,13 @@
     "你是资深 DJ 和音乐编辑，擅长用中文描述一首歌给人的感觉。",
     "根据提供的音频（或视频里的音乐）和歌曲信息，输出 JSON：",
     '{"moods":["3-6 个中文情绪/氛围词，如 忧郁、温暖、躁动、梦幻、性感、紧张、治愈、空灵、怀旧、亢奋"],',
-    '"scenes":["3-6 个中文场景，具体一点，如 深夜开车、凌晨四点的 after party、下雨天窗边、健身冲刺、日落海边、专注写代码、周末早午餐；尽量写清时间、天气、地点或在做什么"],',
-    '"sceneKeys":["2-4 个场景关键词，每个 2-4 个字，概括时间/天气/地点/活动，如 海边、雨天、深夜、开车、健身房、咖啡馆、天台、露营"],',
+    '"scenes":["3-6 个中文场景，具体一点，如 午后骑车穿过公园、周末早午餐、健身冲刺、日落海边、专注写代码、下雨天窗边、after party；尽量写清时间、天气、地点或在做什么。时间不要默认写夜里：白天、清晨、傍晚同样常见，只有歌真的像夜里才写「深夜」「凌晨」，而且一首歌最多一个夜间场景"],',
+    '"sceneKeys":["2-4 个场景关键词，每个 2-4 个字，概括时间/天气/地点/活动，如 海边、雨天、午后、开车、健身房、咖啡馆、天台、露营"],',
     '"vibe":"一句中文画面感描述，不超过 40 字",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
-    "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。只输出 JSON。",
+    "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
+    "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
 
   async function geminiGenerate(parts, extraConfig = {}, system = TAG_SYSTEM, modelOverride = "", noFallback = false) {
@@ -2047,7 +2048,7 @@
   const prodGeminiModel = () => (settings.geminiProdModel || settings.audioModel || AUDIO_MODEL_DEFAULT).trim();
   function prodModelLabel() {
     const p = prodProvider();
-    if (p === "openai") return `${prodOpenaiModel()}${settings.openaiProdEffort ? ` · 思考${{ low: "低", medium: "中", high: "高" }[settings.openaiProdEffort] || settings.openaiProdEffort}` : " · 不思考"}`;
+    if (p === "openai") return `${prodOpenaiModel()}${settings.openaiProdEffort ? ` · 思考${{ low: "低", medium: "中", high: "高" }[settings.openaiProdEffort] || settings.openaiProdEffort}` : " · 中等思考（默认）"}`;
     if (p === "gemini") return prodGeminiModel();
     return prodDoubaoModel();
   }
@@ -3021,7 +3022,7 @@
         <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">用</span>
           <select class="aif-in" data-a="prodprov">${[
             ["doubao", `豆包 · ${prodDoubaoModel()}`],
-            ["openai:", `OpenAI · ${prodOpenaiModel()} · 不思考`],
+            ["openai:", `OpenAI · ${prodOpenaiModel()} · 中等思考（默认）`],
             ["openai:low", `OpenAI · ${prodOpenaiModel()} · 少量思考`],
             ["openai:high", `OpenAI · ${prodOpenaiModel()} · 深度思考`],
             ["gemini", `Gemini · ${prodGeminiModel()}`],
@@ -3233,7 +3234,7 @@
     { id: "t22-off", label: "豆包 2.2 Turbo · 不思考", prov: "doubao", model: DOUBAO_T22, noThinking: true, def: true },
     { id: "t22-low", label: "豆包 2.2 Turbo · 少量思考", prov: "doubao", model: DOUBAO_T22, effort: "low" },
     { id: "t22-high", label: "豆包 2.2 Turbo · 深度思考", prov: "doubao", model: DOUBAO_T22, effort: "high", def: true },
-    { id: "oa-astra", label: "OpenAI GPT-6.3 Astra", prov: "openai", model: OPENAI_AUDIO_DEFAULT },
+    { id: "oa-astra", label: "OpenAI GPT-6.3 Astra · 中等思考（默认）", prov: "openai", model: OPENAI_AUDIO_DEFAULT },
     { id: "oa-astra-low", label: "OpenAI GPT-6.3 Astra · 少量思考", prov: "openai", model: OPENAI_AUDIO_DEFAULT, effort: "low" },
     { id: "gem-38", label: "Gemini 3.8 Flash", prov: "gemini", model: "gemini-3.8-flash", onlyTag: true },
     { id: "gem-35l", label: "Gemini 3.5 Flash-Lite（最快）", prov: "gemini", model: "gemini-3.5-flash-lite", onlyTag: true },

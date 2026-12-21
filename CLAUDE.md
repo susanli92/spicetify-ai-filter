@@ -13,7 +13,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.6
+## 当前版本：v0.9.7
 
 ## 文件
 
@@ -30,7 +30,7 @@
 - **AI 听歌打标签**：情绪、场景、风格、音色、描述。音频来源依次是：Spotify 30 秒试听 → YouTube（只有 Gemini 能用）→ 按歌名推测。
   - 本地歌曲：先按歌名+艺人去 Spotify 曲库找同一首，借用那首的试听；找不到再走 YouTube 或推测。
   - 打标签用的模型可选豆包 / OpenAI / Gemini；每个标签记录了是哪个模型打的（`tags.model`），所以可以「只重打不是当前模型打的」或「全部重打」。
-- **音乐制作分析**：可选豆包 / OpenAI（不思考、少量思考、深度思考）/ Gemini。
+- **音乐制作分析**：可选豆包 / OpenAI（中等思考（默认）、少量思考、深度思考）/ Gemini。
 - **模型对比测试**：同一段试听让多个模型并排判断。
 - **推荐**：用种子歌走 Spotify 电台和 Last.fm 相似歌，被越多种子命中排越前；可套用当前筛选条件。不用 AI。
 - **播放栏**：
@@ -70,17 +70,20 @@
   - 模型：`doubao-seed-2-1-lite-260915`（便宜）、`doubao-seed-2-2-turbo-261215`（制作分析默认用它）。
   - 报 429 SetLimitExceeded 是「安心体验」导致的，要在控制台关掉。
 - **OpenAI**：Responses API，模型 `gpt-6.3-astra`，音频用 `input_audio` 的 `audio_url` 传；思考强度用 `reasoning:{effort}` 设置。
+  - **GPT-6.3 Astra 关不掉思考**：可选 low / medium / high / xhigh / max，不支持 `none`。不传 effort 时接口默认 **medium**。v0.9.7 之前界面把「不传」写成「不思考」，其实是中等思考，现已改名为「中等思考（默认）」。
 - **Gemini**：`generateContent`，默认模型 `gemini-3.8-flash`，备用 `3.6-flash` / `3.5-flash`（对比测试里不自动换备用）；YouTube 用 `file_data` 传。
 - **Claude API 不支持音频输入**，所以不能用来听歌。
 
 ## 模型结论（用户实测 7 首歌之后）
 
-- **打标签首选 GPT-6.3 Astra，不开思考**：「少量思考」几乎一样，但更贵。它判断乐器和音色最准。
+- **打标签首选 GPT-6.3 Astra，默认档（其实是中等思考，见上）**：「少量思考」几乎一样。它判断乐器和音色最准。
 - **风格不要全靠 AI**：GPT 把一首 lo-fi 混音判成 neo trance，把 Ycore 判成 hard trance。风格以平台标签为主，AI 只作参考。
 - **待确认**：two piece 的「Don't Blow Away」有没有人声。GPT 说没有，其他模型说有。
 - **Essentia.js 已在 v0.9.0 删掉**：判断不准，而且在主线程跑，会把 Spotify 卡死。不要再加回来。
 
 ## 踩过的坑
+
+- **AI 描述老用「霓虹」**：v0.9.7 在 `TAG_SYSTEM` 里列了一串禁用套话（霓虹、光影、流淌、斑驳、氤氲、心事、破碎感），并要求画面从歌本身的声音出发；场景示例去掉了「深夜开车」「凌晨四点」，要求不默认写夜里、一首歌最多一个夜间场景（用户反馈深夜/凌晨也太多）。用户还没确认效果；已有标签要重打才会变。
 
 - **v0.9.2 前**：放本地歌时打开「正在听」页会死循环。`refreshNowTag` 对非 Spotify 歌把 `nowTag.uri` 设成 null，渲染时发现「不一样」就再读一遍，Promise 微任务一直循环，界面卡死。现在本地歌会记下它自己的地址。以后写「状态不一致就刷新」的逻辑，一定要能收敛到一致。
 - **标签条位置**：不能用通用的 `footer` 找播放栏，页面内容里也有 `footer`。现在只认真正的播放栏，算出来的位置不对就退回左下角。
