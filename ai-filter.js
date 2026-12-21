@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.9
+// VERSION: 0.9.10
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.9";
+  const VERSION = "0.9.10";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1858,7 +1858,7 @@
     '"vibe":"一句中文，不超过 40 字，说清这首歌整体给人什么感觉、适合什么状态，像跟朋友推荐时会说的话，如「轻快不吵的 house，适合边收拾屋子边跟着晃」。可以顺带提一个最抓耳的声音，但不要写成音色说明。用平实的词，不要文艺腔和比喻套话",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
     '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
-    "先判断整首歌的情绪基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都要和这个基调一致。基调参考给出的情绪值（valence，0-100，越高越欢快）、能量和风格；30 秒试听可能只是间奏或前奏，不要因为一段旋律或一句歌词就判断出和整首相反的情绪，比如欢快的 dance pop 不要写成惆怅、眷恋。",
+    "先判断整首歌的情绪基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都要和这个基调一致。基调参考给出的情绪值（valence，0-100，越高越欢快）、能量和风格；30 秒试听可能只是间奏或前奏，不要因为一段旋律或一句歌词就判断出和整首相反的情绪。情绪值高（60 以上）时不要用伤感类的词；情绪值低时也不要硬写成欢快。",
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
     "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
@@ -1966,7 +1966,7 @@
       const ctx = [
         `歌曲：${info.name || rec?.name || ""} — ${(info.artists || rec?.artists?.map((a) => a.name) || []).join(", ")}${localInfo ? "（用户电脑里的本地音乐文件）" : ""}`,
         info.album ? `专辑：${info.album}${info.year ? `（${info.year}）` : ""}` : "",
-        f?.tempo ? `BPM ${f.tempo}，能量 ${f.energy}，情绪值 ${f.valence}，舞动性 ${f.dance}，原声度 ${f.acoustic}${camelotOf(f) ? `，调性 ${camelotOf(f)}` : ""}` : "",
+        f?.tempo ? `Spotify 音频数据：${[`BPM ${f.tempo}`, f.energy != null ? `能量 ${f.energy}` : "", f.valence != null ? `情绪值 ${f.valence}（0 最低落，100 最欢快）` : "", f.dance != null ? `舞动性 ${f.dance}` : "", f.acoustic != null ? `原声度 ${f.acoustic}` : "", f.key >= 0 ? `${PITCH[f.key]}${f.mode === 1 ? " 大调" : f.mode === 0 ? " 小调" : ""}` : "", camelotOf(f) ? `Camelot ${camelotOf(f)}` : ""].filter(Boolean).join("，")}` : "",
         rec?.genres?.length ? `已知风格标签：${rec.genres.slice(0, 6).join(", ")}` : "",
       ].filter(Boolean).join("\n");
       let tags = null;
@@ -3771,10 +3771,10 @@
     if (npCache.has(uri)) return npCache.get(uri);
     const id = idOf(uri);
     const rec = findRecord(uri);
-    const out = { date: rec?.meta?.date || dateOf(uri) || null, bpm: rec?.f?.tempo ?? null, energy: rec?.f?.energy ?? null, genres: rec?.genres?.slice(0, 8) || [] };
+    const out = { date: rec?.meta?.date || dateOf(uri) || null, bpm: rec?.f?.tempo ?? null, energy: rec?.f?.energy ?? null, valence: rec?.f?.valence ?? null, genres: rec?.genres?.slice(0, 8) || [] };
     const jobs = [];
     if (!out.date) jobs.push(fetchTrackMeta(id).then((m) => { out.date = m?.date || null; if (m?.date) relDates.set(uri, m.date); }).catch(() => {}));
-    if (out.bpm == null) jobs.push(fetchSpotifyFeatures(id).then((f) => { if (f) { out.bpm = f.tempo ?? null; out.energy = f.energy ?? null; } }).catch(() => {}));
+    if (out.bpm == null) jobs.push(fetchSpotifyFeatures(id).then((f) => { if (f) { out.bpm = f.tempo ?? null; out.energy = f.energy ?? null; out.valence = f.valence ?? null; } }).catch(() => {}));
     if (!out.genres.length) jobs.push((async () => {
       const g = new Set();
       try { for (const x of (await fetchSpotifyTrackGenres([uri])).get(uri) || []) g.add(String(x).toLowerCase()); } catch (_) {}
@@ -3807,7 +3807,7 @@
     const rowOf = (node) => { if (!node || !info) return null; let c = node; while (c && c.parentElement !== info) c = c.parentElement; return c; };
     const titleRow = scope.querySelector(".main-trackInfo-name") || rowOf(titleLink);
     const artistRow = scope.querySelector(".main-trackInfo-artists") || rowOf(artistNode);
-    const parts = [d.date, d.bpm != null ? `${Math.round(d.bpm)} BPM` : "", d.energy != null ? `能量 ${d.energy}` : ""].filter(Boolean);
+    const parts = [d.date, d.bpm != null ? `${Math.round(d.bpm)} BPM` : "", d.energy != null ? `能量 ${d.energy}` : "", d.valence != null ? `情绪 ${d.valence}` : ""].filter(Boolean);
     if (titleRow) {
       let el = titleRow.querySelector(":scope > .aif-np");
       if (!el) {
