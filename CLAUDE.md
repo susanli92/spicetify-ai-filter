@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.13
+## 当前版本：v0.9.14
 
 ## 文件
 
@@ -31,7 +31,7 @@
 - **AI 听歌打标签**：情绪、场景、风格、音色、描述。音频来源依次是：Spotify 30 秒试听 → YouTube（只有 Gemini 能用）→ 按歌名推测。
   - 本地歌曲：先按歌名+艺人去 Spotify 曲库找同一首，借用那首的试听；找不到再走 YouTube 或推测。
   - 打标签用的模型可选豆包 / OpenAI / Gemini；每个标签记录了是哪个模型打的（`tags.model`），所以可以「只重打不是当前模型打的」或「全部重打」。
-- **音乐制作分析**：可选豆包 / OpenAI（中等思考（默认）、少量思考、深度思考）/ Gemini。
+- **音色乐器分析**（v0.9.14 之前叫「音乐制作分析」，代码里仍用 `prod` 命名）：按 鼓 → 人声 → Lead → Chord → Pad → FX → Bass → 其他 逐类列出具体音色和乐器，不再写节奏、和声、编曲、混音和制作建议（用户 2026-12-24 要求）。提示词是 `PROD_SYSTEM`；改输出格式时把 `PROD_VER` 加 1，旧格式的缓存就不再显示。可选豆包 / OpenAI（中等思考（默认）、少量思考、深度思考）/ Gemini。
 - **模型对比测试**：同一段试听让多个模型并排判断。
 - **推荐**：用种子歌走 Spotify 电台和 Last.fm 相似歌，被越多种子命中排越前；可套用当前筛选条件。不用 AI。
 - **播放栏**：
@@ -60,7 +60,7 @@
   - Discogs（按专辑）
   - ReccoBeats（补 BPM 等）
 - **本地存储**：
-  - IndexedDB `ai-filter-cache`，有 `tracks`、`artists`、`albums`、`tags` 四个表。标签的键：Spotify 歌用歌曲 ID，本地歌用完整的 `spotify:local:` 地址（`tagKeyOf()`）；制作分析的键是 `prod:{id}`。
+  - IndexedDB `ai-filter-cache`，有 `tracks`、`artists`、`albums`、`tags` 四个表。标签的键：Spotify 歌用歌曲 ID，本地歌用完整的 `spotify:local:` 地址（`tagKeyOf()`）；音色乐器分析的键是 `prod:{id}`（带格式版本 `v`）。
   - 设置同时存在 localStorage `aif:settings:v1` 和 IndexedDB `ai-filter-settings`，防止丢失。
 
 ## AI 接口
@@ -109,6 +109,7 @@ npm test           # 依次跑 test / liked / queue / persist
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
+  - 音色乐器分析的效果：分类准不准、乐器写得够不够具体（v0.9.14，测试是模拟接口，没用真实模型听过）
   - 点赞页筛选后能不能正常显示（v0.9.5）
   - 发行日期列的列宽和对齐
   - 播放栏信息的位置（v0.9.4）
