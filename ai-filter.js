@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.13
+// VERSION: 0.9.14
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.13";
+  const VERSION = "0.9.14";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -69,7 +69,7 @@
     moodSources: null,
     showDateColumn: true,       // 歌单列表加「发行日期」列
     showNpInfo: true,           // 播放栏显示 发行日期 · BPM · 能量 + 风格          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
-    // 豆包（火山方舟）音乐制作分析
+    // 豆包（火山方舟）音色乐器分析
     doubaoKey: "",
     doubaoModel: "",
     doubaoBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
@@ -77,12 +77,12 @@
     doubaoTagNoThinking: true,  // 打标签时关掉豆包的「深度思考」（思考过程按输出计费，打标签用不上）
     doubaoTagModel: "",         // 打标签用的豆包模型（空 = 2.1 Lite）
     doubaoTagEffort: "",        // 打标签开思考时的强度 low/medium/high（空 = 模型默认）
-    prodProvider: "doubao",     // 制作分析用哪家：doubao / openai / gemini
-    openaiProdModel: "",        // 制作分析用的 OpenAI 模型（空 = GPT-6.3 Astra）
-    openaiProdEffort: "",       // OpenAI 制作分析的思考强度（空 = 不传，接口默认 medium；GPT-6.3 Astra 不支持关掉思考）
-    geminiProdModel: "",        // 制作分析用的 Gemini 模型（空 = 默认）
-    doubaoProdModel: "",        // 制作分析用的豆包模型（空 = 2.2 Turbo）
-    doubaoProdEffort: "high",   // 制作分析的思考强度
+    prodProvider: "doubao",     // 音色乐器分析用哪家：doubao / openai / gemini
+    openaiProdModel: "",        // 音色乐器分析用的 OpenAI 模型（空 = GPT-6.3 Astra）
+    openaiProdEffort: "",       // OpenAI 音色乐器分析的思考强度（空 = 不传，接口默认 medium；GPT-6.3 Astra 不支持关掉思考）
+    geminiProdModel: "",        // 音色乐器分析用的 Gemini 模型（空 = 默认）
+    doubaoProdModel: "",        // 音色乐器分析用的豆包模型（空 = 2.2 Turbo）
+    doubaoProdEffort: "high",   // 音色乐器分析的思考强度
     tagProvider: "auto",        // 听歌打标签用谁：auto（有豆包 Key 就用豆包）| doubao | gemini | openai
     openaiKey: "",              // OpenAI API Key（听音频用）
     openaiAudioModel: "",       // 留空 = gpt-6.3-astra
@@ -2033,21 +2033,27 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * 豆包：从音乐制作角度分析正在听的歌
+   * 豆包：分析正在听的歌用到的音色乐器（代码里沿用 prod 命名）
    * ------------------------------------------------------------------ */
   const DOUBAO_MODEL_DEFAULT = "doubao-seed-2-1-lite-260915";
+  const PROD_VER = 2; // 分析格式版本：2 = 按类别列音色乐器；旧格式的缓存不再显示
   const PROD_SYSTEM = [
-    "你是一位资深电子音乐制作人和混音师，熟悉 Ableton / Logic / FL Studio 和各种合成器。",
-    "请从音乐制作角度分析这首歌（你听到的是 30 秒左右的片段，结合给出的歌曲数据），用中文、Markdown 输出，结构如下：",
-    "### 一句话总结（风格定位 + 最有辨识度的制作手法）",
-    "### 节奏与律动（BPM、拍型、底鼓/军鼓/镲片的写法和音色、swing、打击乐层次）",
-    "### 低频（贝斯线写法、音色类型、和底鼓的关系，如 sidechain）",
-    "### 和声与旋律（调性、和弦进行或和声色彩、主旋律/hook 的特点）",
-    "### 音色与声音设计（主要合成器/采样，可能的合成方式、效果器链）",
-    "### 编曲结构（这段大概处在哪个段落，能量怎么推进，常见的 build/drop 手法）",
-    "### 混音特点（空间、宽度、动态、响度、亮度）",
-    "### 想做出类似的歌（3-5 条可操作的建议，包括可以去 Splice 搜的关键词，用英文给出）",
-    "听不清或不确定的地方要说明是推测，不要编造具体插件预设名。",
+    "你是一位资深音乐制作人和音色设计师，擅长听出一首歌里每个声部用了什么乐器、什么音色。",
+    "请仔细听这首歌（通常是 30 秒左右的片段），逐类列出用到的音色和乐器。只分析音色乐器，不要写曲风总结、和弦进行、编曲结构、混音评价或制作建议。",
+    "用中文、Markdown 输出，严格按下面的顺序，每类一个三级标题：",
+    "### 鼓（底鼓、军鼓/拍手、镲片、打击乐分开写；说明是原声鼓、鼓机还是采样，以及音色，如短而硬、松软、带失真）",
+    "### 人声（男声/女声/童声、主唱/和声/人声切片，音色质感，明显的处理，如 Auto-Tune、声码器、叠唱、变调）",
+    "### Lead（主旋律、hook、riff 用的乐器或合成器）",
+    "### Chord（弹和弦的乐器，如钢琴、电钢琴、吉他、合成器 stab）",
+    "### Pad（铺底的长音，如合成器 pad、弦乐铺底、人声 pad）",
+    "### FX（riser、impact、扫频、噪声、环境声、倒放等）",
+    "### Bass（合成贝斯、808、电贝斯、原声贝斯等）",
+    "### 其他（放不进上面几类的，如琶音、拨奏 pluck、弦乐、管乐；没有就省略这一类）",
+    "标题里括号中的文字是给你的说明，输出时只写标题名，例如「### 鼓」。",
+    "每种音色写一条列表，不要嵌套列表，格式：- **具体乐器/音色名（英文常用名）**：一两句说清是什么样的声音，以及它在歌里做什么。",
+    "乐器要说到具体的种类，不能只写「电钢琴」「吉他」「合成器」。例如电钢琴要分清是温暖圆润的 Rhodes 类、带颗粒感的 Wurlitzer 类，还是清亮的 DX7 类 FM 电钢；木吉他要分清钢弦还是尼龙弦，指弹还是扫弦，声音明亮还是温暖；合成器要说明波形或类型（如锯齿波 supersaw、方波、FM、模拟感），以及滤波、失真、混响等听得出的特征。",
+    "同一个声音只放进最合适的一类，不要重复写。某一类没听到，就在标题下写「这段没听到」，不要为了凑满而编。",
+    "以实际听到的声音为准，不要按曲风或歌曲数据去猜该有什么乐器。听不准的在那一条末尾标「（不确定）」，并写出最可能的一两种。只能描述类型，不要断言用了哪个插件、预设或采样包。",
   ].join("\n");
 
   function doubaoUrl(path) {
@@ -2174,7 +2180,7 @@
     const key = `prod:${id}`;
     if (!force) {
       const c = (await dbGetMany("tags", [key])).get(key);
-      if (c) return c;
+      if (c?.v === PROD_VER) return c;
     }
     if (prodInflight.has(uri)) return prodInflight.get(uri);
     const p = (async () => {
@@ -2204,7 +2210,7 @@
         text = await geminiGenerate(parts, { __raw: true }, PROD_SYSTEM, prodGeminiModel(), true);
       } else text = await doubaoAnalyze(userText, b64, PROD_SYSTEM, { model: prodDoubaoModel(), effort: settings.doubaoProdEffort });
       if (!text) throw new Error(`${name}没有返回内容`);
-      const out = { text, heard: !!b64, model: prodModelLabel(), ts: Date.now() };
+      const out = { v: PROD_VER, text, heard: !!b64, model: prodModelLabel(), ts: Date.now() };
       await dbSetMany("tags", [[key, out]]);
       return out;
     })();
@@ -3035,7 +3041,7 @@
             <p class="aif-note">当前模型：${esc(curId.replace(":", " · "))}。点一下会让你再确认一次。中途可以停止，下次接着打。</p>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
-      <div class="aif-sec"><span class="aif-lbl">音乐制作分析</span>
+      <div class="aif-sec"><span class="aif-lbl">音色乐器分析</span>
         <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">用</span>
           <select class="aif-in" data-a="prodprov">${[
             ["doubao", `豆包 · ${prodDoubaoModel()}`],
@@ -3045,7 +3051,7 @@
             ["gemini", `Gemini · ${prodGeminiModel()}`],
           ].map(([v, l]) => { const cur = prodProvider() === "openai" ? `openai:${settings.openaiProdEffort || ""}` : prodProvider(); return `<option value="${v}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`; }).join("")}</select></div>
         ${prodReady() ? "" : `<p class="aif-note">在「设置」里填 ${PROD_NAMES[prodProvider()]} 的 API Key 后可用。</p>`}
-        ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!prodReady() || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的制作"}</button>` : ""}
+        ${isTrackUri(item?.uri) ? `<button class="aif-ghost" data-a="prod" ${!prodReady() || prodState.busy ? "disabled" : ""}>${prodState.uri === item?.uri && prodState.result ? "重新分析" : "分析这首歌的音色乐器"}</button>` : ""}
         ${prodState.uri === item?.uri && prodState.busy ? `<p class="aif-note">⏳ ${esc(prodState.step || "分析中…")}</p>` : ""}
         ${prodState.uri === item?.uri && prodState.error ? `<p class="aif-warn">${esc(prodState.error)}</p>` : ""}
         ${prodState.uri === item?.uri && prodState.result ? `<div class="aif-md">${mdToHtml(prodState.result.text)}</div>
@@ -3060,7 +3066,7 @@
       prodState.uri = item.uri; prodState.result = null; prodState.error = "";
       dbGetMany("tags", [`prod:${idOf(item.uri)}`]).then((m) => {
         const c = m.get(`prod:${idOf(item.uri)}`);
-        if (c && prodState.uri === item.uri) { prodState.result = c; rerenderTagTab(); }
+        if (c?.v === PROD_VER && prodState.uri === item.uri) { prodState.result = c; rerenderTagTab(); }
       });
     }
     foot.innerHTML = `
@@ -3085,7 +3091,7 @@
       try {
         prodState.result = await produceAnalysis(u, { force: !!prodState.result, onStep: (m) => { if (prodState.uri === u) { prodState.step = m; rerenderTagTab(); } } });
       } catch (e) {
-        WARN("制作分析失败", e);
+        WARN("音色乐器分析失败", e);
         if (prodState.uri === u) prodState.error = friendlyProdError(e);
       } finally {
         if (prodState.uri === u) prodState.busy = false;
@@ -3222,7 +3228,7 @@
         (uris) => uris.length > 0 && uris.every(isTaggable),
       ).register();
       new Spicetify.ContextMenu.Item(
-        "AI 制作分析",
+        "AI 音色乐器分析",
         async (uris) => {
           const u = uris[0];
           panelTab = "tag";
@@ -3232,7 +3238,7 @@
             const r = await produceAnalysis(u, { force: false });
             if (Spicetify.Player?.data?.item?.uri === u) { prodState.uri = u; prodState.result = r; }
             rerenderTagTab();
-            notify("制作分析完成");
+            notify("音色乐器分析完成");
           } catch (e) { notify(friendlyProdError(e), true); }
         },
         (uris) => uris.length === 1 && isTrackUri(uris[0]) && prodReady(),
@@ -3302,7 +3308,7 @@
         <div class="aif-head"><h3>模型对比测试 · ${esc(cmpState.name || "")} <span class="aif-note">${esc(cmpState.artist || "")}</span></h3><button class="aif-x" data-a="mclose">×</button></div>
         <div class="aif-mctl">
           <div class="aif-row"><span class="aif-note">测试内容</span>
-            <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音乐制作分析</option></select></div>
+            <select class="aif-in" data-a="mtask"><option value="tag" ${cmpState.task === "tag" ? "selected" : ""}>打标签（情绪 / 场景 / 描述）</option><option value="prod" ${cmpState.task === "prod" ? "selected" : ""}>音色乐器分析</option></select></div>
           <div class="aif-chips" style="max-height:none">${confs.map((c) => {
             const ok = c.prov === "gemini" ? hasGemini : c.prov === "openai" ? !!openaiKeyEff() : hasDoubao;
             return `<label class="aif-chip ${cmpState.picked.has(c.id) && ok ? "inc" : ""}" style="${ok ? "" : "opacity:.4"}"><input type="checkbox" data-c="${c.id}" ${cmpState.picked.has(c.id) && ok ? "checked" : ""} ${ok ? "" : "disabled"} style="display:none">${esc(c.label)}</label>`;
@@ -3318,7 +3324,7 @@
             ${r.tags ? tagCard(r.tags) : ""}
             ${r.text ? `<div class="aif-md">${mdToHtml(r.text)}</div>` : ""}
             ${r.status === "done" && !r.error ? `<div class="aif-row" style="margin-top:6px">
-              ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : (r.conf.prov === "doubao" ? `<button class="aif-mini" data-useprod="${r.conf.id}">设为制作分析模型</button>` : "")}
+              ${cmpState.task === "tag" ? `<button class="aif-mini" data-use="${r.conf.id}">设为打标签模型</button><button class="aif-mini" data-save="${r.conf.id}">用这组标签</button>` : (r.conf.prov === "doubao" ? `<button class="aif-mini" data-useprod="${r.conf.id}">设为音色乐器分析模型</button>` : "")}
             </div>` : ""}
           </div>`).join("")}</div>
       </div>`;
@@ -3346,7 +3352,7 @@
     cmpModal.querySelectorAll("[data-useprod]").forEach((b) => (b.onclick = () => {
       const c = CMP_CONFIGS().find((x) => x.id === b.dataset.useprod);
       Object.assign(settings, { doubaoProdModel: c.model, doubaoProdEffort: c.noThinking ? "" : (c.effort || "") });
-      saveSettings(); notify(`制作分析改用：${c.label}`);
+      saveSettings(); notify(`音色乐器分析改用：${c.label}`);
     }));
     cmpModal.querySelectorAll("[data-save]").forEach((b) => (b.onclick = async () => {
       const r = cmpState.results.find((x) => x.conf.id === b.dataset.save);
@@ -3537,19 +3543,19 @@
         <input class="aif-in w" data-k="openaiAudioModel" placeholder="听音频的模型（留空默认 ${OPENAI_AUDIO_DEFAULT}）" value="${esc(settings.openaiAudioModel)}" style="margin-bottom:6px">
         <p class="aif-note">可以在「正在听」页把打标签换成 OpenAI，或者在对比测试里和其他模型比一比。Key 只保存在本机，直接发给 OpenAI。</p>
       </div>
-      <div class="aif-sec"><span class="aif-lbl">豆包（火山方舟）· 音乐制作分析</span>
+      <div class="aif-sec"><span class="aif-lbl">豆包（火山方舟）· 音色乐器分析</span>
         <input class="aif-in w" data-k="doubaoKey" type="password" placeholder="火山方舟 API Key（console.volcengine.com/ark 创建）" value="${esc(settings.doubaoKey)}" style="margin-bottom:6px">
         <div class="aif-lbl" style="margin-top:4px">打标签用的模型</div>
         <input class="aif-in w" data-k="doubaoTagModel" placeholder="留空默认 ${DOUBAO_LITE}（便宜，适合批量）" value="${esc(settings.doubaoTagModel || settings.doubaoModel || "")}" style="margin-bottom:6px">
         <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">打标签开思考时的强度</span>
           <select class="aif-in" data-sel-k="doubaoTagEffort">${["", "low", "medium", "high"].map((v) => `<option value="${v}" ${settings.doubaoTagEffort === v ? "selected" : ""}>${{ "": "模型默认", low: "低", medium: "中", high: "高" }[v]}</option>`).join("")}</select></div>
-        <div class="aif-lbl">制作分析用的模型</div>
+        <div class="aif-lbl">音色乐器分析用的模型</div>
         <input class="aif-in w" data-k="doubaoProdModel" placeholder="留空默认 ${DOUBAO_T22}（更准，贵一些）" value="${esc(settings.doubaoProdModel)}" style="margin-bottom:6px">
-        <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">制作分析的思考强度</span>
+        <div class="aif-row" style="margin-bottom:6px"><span class="aif-note">音色乐器分析的思考强度</span>
           <select class="aif-in" data-sel-k="doubaoProdEffort">${["", "low", "medium", "high"].map((v) => `<option value="${v}" ${settings.doubaoProdEffort === v ? "selected" : ""}>${{ "": "模型默认", low: "低", medium: "中", high: "高" }[v]}</option>`).join("")}</select></div>
         <p class="aif-note">模型都要先在火山方舟「开通管理」里开通，并关掉「安心体验」。不知道选哪个，可以在「正在听」页用「模型对比测试」。</p>
         <input class="aif-in w" data-k="doubaoBaseUrl" placeholder="接口地址" value="${esc(settings.doubaoBaseUrl)}" style="margin-bottom:6px">
-        <label class="aif-chk"><input type="checkbox" data-s="doubaoTagNoThinking" ${settings.doubaoTagNoThinking ? "checked" : ""}>打标签时关掉豆包的「深度思考」（省钱、更快；制作分析不受影响）</label>
+        <label class="aif-chk"><input type="checkbox" data-s="doubaoTagNoThinking" ${settings.doubaoTagNoThinking ? "checked" : ""}>打标签时关掉豆包的「深度思考」（省钱、更快；音色乐器分析不受影响）</label>
         <label class="aif-chk"><input type="checkbox" data-s="doubaoViaProxy" ${settings.doubaoViaProxy ? "checked" : ""}>经 Spicetify CORS 代理转发（只在直连被拦时打开；打开后 Key 会经过代理服务器）</label>
         <p class="aif-note">需要先在火山方舟控制台开通对应模型。豆包会听 30 秒试听片段，从节奏、低频、和声、音色、编曲、混音角度分析，并给出做类似歌的建议。</p>
       </div>
