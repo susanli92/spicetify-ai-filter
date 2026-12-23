@@ -32,7 +32,10 @@ console.log("STEMS ok");
 /* AI 听整首写的说明：时间点、结构、分界校准 */
 const ai = "### 鼓\n- **厚实短尾底鼓（Sampled Acoustic Kick）**：低频圆厚。（不确定） [1:02-1:09]\n### Pad\n- **铺底（Pad）**：宽 【0:05–0:11】\n### 结构\n- **Intro（前奏）**：只有鼓 [0:00-0:08]\n- **Verse 1（主歌）**：人声进来 [0:08-0:21]\n- **Outro（尾奏）（不确定）**：收掉鼓 [0:21-0:30]";
 const pa = D.splitAnalysis(ai);
-assert.deepEqual(pa.drums, [{ cat: "鼓", text: "厚实短尾底鼓（Sampled Acoustic Kick）：低频圆厚。（不确定）", name: "厚实短尾底鼓（Sampled Acoustic Kick）", listen: "低频圆厚。（不确定）", start: 62, end: 69 }]);
+assert.deepEqual(pa.drums, [{ cat: "鼓", text: "厚实短尾底鼓（Sampled Acoustic Kick）：低频圆厚。（不确定）", name: "厚实短尾底鼓（Sampled Acoustic Kick）", listen: "低频圆厚。（不确定）", start: 62, end: 69, spans: [[62, 69]] }]);
+assert.deepEqual(D.splitAnalysis("### Pad\n- **铺底**：宽 [1:02-1:09, 0:32-1:04、2:10-2:40]").other[0].spans, [[62, 69], [32, 64], [130, 160]]);
+const { trackPrompt } = await import("../stems/ai.js"), heads = (t) => trackPrompt(t).split("\n").filter((x) => x.startsWith("### ")).map((x) => x.slice(4).split("（")[0]);
+assert.deepEqual([heads("drums"), heads("other"), heads("bass"), /一个「### 结构」/.test(trackPrompt("other"))], [["鼓"], ["Lead", "Chord", "Pad", "FX", "其他"], ["Bass"], false]);
 assert.deepEqual(pa.other.map((x) => [x.cat, x.start, x.end]), [["Pad", 5, 11]]); // 结构不能混进音色
 const secs = D.parseSections(ai, 30);
 assert.deepEqual(secs.map((x) => [x.name, x.start, x.end]), [["Intro（前奏）", 0, 8], ["Verse 1（主歌）", 8, 21], ["Outro（尾奏）（不确定）", 21, 30]]);

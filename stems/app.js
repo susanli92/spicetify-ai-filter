@@ -34,7 +34,8 @@ async function setupThreads() {
   } catch (_) {}
 }
 
-let desc = null; // AI 听整首写的说明：{ md, by 模型 }
+let desc = null; // AI 写的说明：{ md 听整首写的, parts 逐轨听写的 { 轨: md }, from, sec }
+let view = "whole"; // 正在看哪一版说明：whole 听整首 / parts 逐轨听
 let song = null, notes = splitAnalysis(""), songName = ""; // 正在看的歌
 const audio = new Audio(); // 放原曲用
 let cur = null, queue = [], volume = 0.8;
@@ -43,6 +44,7 @@ let worker = null, waiting = null;
 let stems = null, offset = 0, dur = 0; // 拆出来的各轨（含二次拆分）；offset 是它在原曲里的开始时间
 let sources = [], playing = false, t0 = 0, pos = 0, loop = null, solo = null, chain = null;
 let item = null; // 正在循环的那条 AI 音色
+let linePk = []; // 底部时间线的波形
 const showErr = (m) => { $("err").textContent = m || ""; $("err").hidden = !m; };
 
 /* ---------- 选文件 ---------- */
@@ -109,7 +111,7 @@ const useOf = () => ({ webgpu: "显卡加速", wasm: "处理器，会慢一些" 
 $("go").onclick = async () => {
   if (busy) return;
   if (waiting) { worker.terminate(); worker = null; waiting.reject(new Error("换了一首")); waiting = null; } // 上一首还在后台细分，不要了
-  desc = null; aiRun = null; showSections(); runAi(); // AI 听歌和拆分同时进行
+  stop(); stems = desc = null; aiRun = null; $("result").hidden = $("dock").hidden = true; showSections(); runAi(); // AI 听歌和拆分同时进行
   busy = true; showErr(""); stop();
   for (const id of ["go", "len", "other"]) $(id).disabled = true;
   $("prog").hidden = false; stage("准备模型…", 0);
@@ -137,8 +139,9 @@ $("go").onclick = async () => {
     STEMS.forEach((s, i) => node(s, "", bufs[i], ...dest[i]));
     for (const kind of ["drums", "vocals"]) if (!made[kind].quiet) made[kind].msg = "正在继续细分…";
     stems = made; offset = pick[0]; dur = L.length / SR; pos = 0; loop = solo = item = null;
+    linePk = peaks(L, R, 1400); showSections();
     const secs = () => Math.round((performance.now() - began) / 1000);
-    buildTracks(); $("pick").scrollIntoView({ behavior: "smooth", block: "start" });
+    buildTracks(); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
     refine(made, node, secs); // 已经能听了，细分在后台继续
   } catch (e) { showErr(`没拆成功：${/alloc|memory|createBuffer/i.test(e.message) ? "内存不够。把「拆多长」改成 60 秒再试" : e.message}`); $("prog").hidden = true; }
   finally { busy = false; for (const id of ["go", "len", "other"]) $(id).disabled = false; }
@@ -184,17 +187,32 @@ function pcm(n) { // 这一轨的声音；没有单独存的就把下一层加�
   return out;
 }
 const playBtn = (what, onclick) => { const b = el("button", { className: "ico pl", title: `只听${what}` }); b.dataset.what = what; b.onclick = onclick; return b; };
-function setIcon(b, on) { b.textContent = (on ? "❚❚" : "▶") + (b.dataset.time ? ` ${b.dataset.time}` : ""); b.classList.toggle("on", on); b.setAttribute("aria-label", `${on ? "暂停" : "播放"}：${b.dataset.what}`); }
+function setIcon(b, on) { b.textContent = on ? "❚❚" : "▶"; b.classList.toggle("on", on); b.setAttribute("aria-label", `${on ? "暂停" : "播放"}：${b.dataset.what}`); }
+
+// 每一行都是同一个三栏网格：左边名字，中间时间轴，右边按钮。底部的时间线也用这个网格，所以上下对得齐
+let lanes = []; // 时间轴里的画布：{ cv, pk, color, spans }
+let shut = new Set(); // 收起来的组，下次打开还记得
+try { shut = new Set(JSON.parse(localStorage.getItem("stems:shut") || "[]")); } catch (_) {}
+function fold(ids, close) {
+  for (const id of ids) { shut[close ? "add" : "delete"](id); const g = $(`g-${id}`); g.classList.toggle("shut", close); g.querySelector(".gh").setAttribute("aria-expanded", !close); }
+  try { localStorage.setItem("stems:shut", JSON.stringify([...shut])); } catch (_) {}
+  $("fold").textContent = shut.size < GROUPS.length ? "全部收起" : "全部展开";
+  draw();
+}
+$("fold").onclick = () => fold(GROUPS.map((g) => g[0]), shut.size < GROUPS.length);
 
 function buildTracks() {
-  const box = $("tracks"); box.replaceChildren(); $("result").hidden = $("dock").hidden = false;
+  const box = $("tracks"); box.querySelectorAll(".group").forEach((g) => g.remove()); $("result").hidden = $("dock").hidden = false;
   for (const [id, name, color, roots] of GROUPS) {
-    const g = el("section", { className: "group", id: `g-${id}` }, el("h2", { textContent: name })); g.style.setProperty("--c", color);
+    const head = el("button", { className: "gh", title: "展开或收起" }, el("b", { textContent: name }), el("small"));
+    head.setAttribute("aria-expanded", true); head.onclick = () => fold([id], !shut.has(id));
+    const cv = el("canvas"); dragLoop(cv);
+    const g = el("section", { className: "group", id: `g-${id}` }, el("div", { className: "r head" }, head, el("div", { className: "mid" }, cv, el("p", { className: "tip" })), el("div", { className: "ctl" }))); g.style.setProperty("--c", color);
     const add = (n, depth) => { n.color = color; g.append(trackRow(n, depth), n.desc); n.kids.forEach((k) => add(stems[k], depth + 1)); };
     roots.forEach((r) => add(stems[r], 0));
-    g.append(el("ul", { className: "rest" })); box.append(g);
+    g.append(el("div", { className: "rest" })); box.append(g);
   }
-  renderSounds(); gains(); draw();
+  renderSounds(); gains(); fold([...shut], true);
 }
 function trackRow(n, depth) {
   const key = KEYS.indexOf(n.id) + 1;
@@ -207,51 +225,73 @@ function trackRow(n, depth) {
   const best = el("button", { textContent: "循环", title: "循环它最清楚的 8 秒" });
   best.onclick = () => { item = null; setSolo(n.id); setLoop(loudestWindow(...pcm(n), 8), true); };
   const save = el("button", { textContent: "下载" }); save.onclick = () => download(n);
-  n.desc = el("ul", { className: "desc" });
+  n.desc = el("div");
   const note = n.msg || (n.quiet ? "这段里几乎没有" : n.note);
-  n.row = el("div", { className: "track" }, n.play, el("div", { className: "name" }, el("b", { textContent: n.name }), ...(key ? [el("kbd", { textContent: key, title: `按 ${key} 播放` })] : []), el("small", { textContent: note })),
-    n.cv, el("div", { className: "ctl" }, el("span", { className: "mid" }, vol), n.muteBtn, best, save));
+  n.row = el("div", { className: "r track" }, el("div", { className: "who" }, n.play, el("div", { className: "name" }, el("b", { textContent: n.name }), ...(key ? [el("kbd", { textContent: key, title: `按 ${key} 播放` })] : []), el("small", { textContent: note }))),
+    n.cv, el("div", { className: "ctl" }, el("span", { className: "center" }, vol), n.muteBtn, best, save));
   for (const x of [n.row, n.desc]) x.style.setProperty("--d", depth); n.row.classList.toggle("quiet", n.quiet);
   return n.row;
 }
-// 每种音色的说明。有单独的轨就写在那一轨下面，没有的自己带一个播放键
+// 现在这一版说明里的全部音色，按它们所在的轨分好
+function soundList() {
+  if (!desc) return notes;
+  const whole = splitAnalysis(desc.md);
+  if (view !== "parts" || !desc.parts) return whole;
+  return Object.fromEntries(STEMS.map((s) => [s, desc.parts[s] == null ? whole[s] : Object.values(splitAnalysis(desc.parts[s])).flat()]));
+}
+// 每种音色占一行，写在它那一轨下面；时间轴上标出它出现的地方。没有单独的轨的，放在自己那一组里
 let icons = []; // [按钮, 音色]
 function renderSounds() {
-  icons = [];
-  const box = (id) => $(`g-${id}`).querySelector(".rest");
-  for (const [id] of GROUPS) box(id).replaceChildren();
+  icons = []; lanes = all().map((n) => ({ cv: n.cv, pk: n.peaks, color: n.color }));
+  for (const [id] of GROUPS) $(`g-${id}`).querySelector(".rest").replaceChildren();
   for (const n of all()) n.desc.replaceChildren();
   const heard = new Map(), sound = (n) => { if (!heard.has(n)) { const [l, r] = pcm(n); heard.set(n, [l, r, rms(l, r)]); } return heard.get(n); };
-  const from = desc ? splitAnalysis(desc.md) : notes;
+  const from = soundList(), inGroup = Object.fromEntries(GROUPS.map((g) => [g[0], []])), loose = {}; // loose：没有单独的轨的音色，放的是哪一轨
   for (const root of STEMS) for (const x of from[root]) {
     const at = placeSound(root, x.cat, x.name);
     const n = stems[at.track] || stems[at.track.startsWith("hat") && stems.cym ? "cym" : root]; // 没拆出那一轨，就用上一层的
-    const own = n.parent || !["other", "drums"].includes(n.id), text = [el("b", { textContent: x.name }), x.listen ? `：${x.listen}` : ""];
-    if (x.end) { // AI 估的时间；那几秒这一轨要是没声音，就换成它最响的一段
-      let s = Math.min(x.start, dur - 1), e = Math.min(dur, Math.max(x.end, x.start + 3));
-      const [l, r, whole] = sound(n);
-      if (s < 0 || rms(l, r, Math.floor(s * SR), Math.floor(e * SR)) < whole * 0.3) [s, e] = loudestWindow(l, r, 6);
-      Object.assign(x, { start: s, end: e });
+    const own = n.parent || !["other", "drums"].includes(n.id), g = own ? GROUPS.find((y) => y[2] === n.color)[0] : at.group;
+    if (x.end) { // AI 估的时间；那几秒这一轨要是没声音就不要，一段都不剩就换成它最响的一段
+      const [l, r, whole] = sound(n), ok = [];
+      for (const [a, b] of x.spans) {
+        const s = Math.min(a, dur - 1), e = Math.min(dur, Math.max(b, a + 3));
+        if (s >= 0 && rms(l, r, Math.floor(s * SR), Math.floor(e * SR)) >= whole * 0.3) ok.push([s, e]);
+      }
+      x.spans = ok.length ? ok : [loudestWindow(l, r, 6)]; [x.start, x.end] = x.spans[0];
     }
-    const b = playBtn(x.name, () => playItem(x, n.id)); icons.push([b, x]);
-    if (own) {
-      if (x.end) { b.className = "at"; b.title = "循环播放这几秒"; b.dataset.time = fmt(offset + x.start); n.desc.append(el("li", {}, ...text, " ", b, ...findSamples(x.name))); }
-      else { icons.pop(); n.desc.append(el("li", {}, ...text, ...findSamples(x.name))); }
-    } else box(at.group).append(el("li", {}, b, el("div", {}, ...text, ...findSamples(x.name),
-      el("small", { textContent: `${x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}，` : ""}没有单独拆出来，放的是「${n.name}」${x.end ? "里的这几秒" : "整轨"}，会听到别的声音` }))));
+    const b = playBtn(x.name, () => playItem(x, n.id)); icons.push([b, x]); if (x.end) b.title = `循环播放 ${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}`;
+    const mid = el("div", { className: "mid" }), color = GROUPS.find((y) => y[0] === g)[2];
+    if (x.end) {
+      const cv = el("canvas", { title: "亮的地方是它出现的时间，点一下循环那一段" }); dragLoop(cv, (t) => { const k = x.spans.find(([s, e]) => t >= s && t <= e); if (k) playItem(x, n.id, k); return !!k; });
+      lanes.push({ cv, pk: n.peaks, color, spans: x.spans }); mid.append(cv);
+    }
+    if (x.listen) mid.append(el("p", { textContent: x.listen }));
+    const row = el("div", { className: "r snd" }, el("div", { className: "who" }, b, el("div", { className: "name" }, el("b", { textContent: x.name }), el("small", { textContent: x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}` : "" }))), mid, el("div", { className: "ctl" }, ...findSamples(x.name)));
+    (own ? n.desc : $(`g-${g}`).querySelector(".rest")).append(row);
+    inGroup[g].push(x); if (!own) loose[g] = n.name;
   }
   // 几乎没声音、也没有说明的轨收起来
   const gone = all().filter((n) => { const h = n.quiet && !n.desc.childElementCount && !under(n).some((k) => k.desc.childElementCount); n.row.hidden = h; return h; });
-  for (const [id] of GROUPS) $(`g-${id}`).hidden = !$(`g-${id}`).querySelector(".track:not([hidden]), li");
+  for (const [id, name, color, roots] of GROUPS) { // 组名那一行：收起时也能看到有什么、在哪里出现，也能播放
+    const g = $(`g-${id}`), list = inGroup[id], live = roots.map((r) => stems[r]).filter((n) => !n.row.hidden);
+    g.hidden = !live.length && !list.length; if (g.hidden) continue;
+    g.querySelector(".gh small").textContent = list.map((x) => x.name.replace(/[（(].*$/, "")).join("、") || live.map((n) => n.name).join("、");
+    g.querySelector(".tip").textContent = loose[id] && !roots.length ? `没有能单独拆出这类声音的模型。亮的地方是它出现的时间，播放的是「${loose[id]}」里的那几秒，会听到别的声音。` : "";
+    const cv = g.querySelector(".head canvas"), n = live[0] || stems.other;
+    lanes.push({ cv, color, pk: live.length > 1 ? n.peaks.map((v, i) => Math.max(...live.map((k) => k.peaks[i]))) : n.peaks, spans: live.length ? null : list.flatMap((x) => x.spans || []) });
+    const x = live.length ? null : list[0], b = playBtn(name, () => (x ? playItem(x, "other") : playTrack(n.id)));
+    if (x) icons.push([b, x]); else n.play2 = b;
+    g.querySelector(".head .ctl").replaceChildren(b);
+  }
   const none = [...GROUPS.filter((g) => !g[3].length && $(`g-${g[0]}`).hidden).map((g) => g[1]), ...gone.filter((n) => !gone.includes(stems[n.parent])).map((n) => n.name)];
-  $("noSolo").hidden = !none.length || !desc; $("noSolo").textContent = `这首歌里没有明显的：${none.join("、")}。`;
-  marks();
+  $("noSolo").textContent = none.length && desc ? `这首歌里没有明显的：${none.join("、")}。` : "";
+  partsUi(); marks(); draw();
 }
 
 // Splice 没有让网页直接用的接口（官方 MCP 不允许跨站请求），所以带着英文名打开它的搜索页，在那边试听
 function findSamples(name) {
   const q = sampleQuery(name);
-  return q ? [" ", el("a", { className: "find", target: "splice", rel: "noopener", textContent: "Splice 找类似 ↗", title: `在 Splice 搜 ${q}`, href: `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}` })] : [];
+  return q ? [el("a", { className: "find", target: "splice", rel: "noopener", textContent: "Splice 找类似 ↗", title: `在 Splice 搜 ${q}`, href: `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}` })] : [];
 }
 
 /* ---------- AI 听整首，写说明 ---------- */
@@ -266,66 +306,88 @@ function toMp3(L, R) {
     w.postMessage({ L: l, R: r, rate: SR }, [l.buffer, r.buffer]);
   });
 }
+const aiKey = (from, sec) => { const p = $("prov").value; return `${p}:${PROVIDERS[p].model}:${mix.name}:${Math.round(mix.dur)}:${Math.round(from)}:${Math.round(sec)}`; };
 async function runAi(again) {
   const prov = $("prov").value, key = $("key").value.trim(), msg = $("aiMsg"), P = PROVIDERS[prov];
   $("aiGo").hidden = !key; keyUi();
   if (!key || !mix) return;
   const run = aiRun = {}, from = pick[0], sec = Math.min(pick[1] - pick[0], AI_MAX), began = Date.now();
   const len = pick[1] - pick[0], heard = `${sec < len - 1 ? `只听了前 ${AI_MAX / 60} 分钟（歌太长）` : len >= mix.dur - 1 ? "听的是整首" : `听的是 ${fmt(pick[0])} 到 ${fmt(pick[1])}`}`;
-  const done = () => { msg.textContent = `说明由 ${P.name} 写，${heard}。时间点和分段是估的，可能差几秒。`; showSections(); if (stems) renderSounds(); };
-  const id = `ai1:${prov}:${P.model}:${mix.name}:${Math.round(mix.dur)}:${Math.round(from)}:${Math.round(sec)}`;
+  const done = () => { msg.textContent = `说明由 ${P.name} 写，${heard}${desc.parts ? "，另有一版是逐轨听的，右边可以切换" : ""}。时间点和分段是估的，可能差几秒。`; showSections(); if (stems) renderSounds(); };
+  const id = aiKey(from, sec);
   $("aiGo").disabled = true;
   let timer;
   try {
-    const old = !again && await Lib.kvGet(id).catch(() => null); // 听过的歌不再花一次钱
+    const old = !again && (await Lib.kvGet(`ai2:${id}`).catch(() => null) || await Lib.kvGet(`ai1:${id}`).catch(() => null)); // 听过的歌不再花一次钱
     if (aiRun !== run) return;
-    if (old) { desc = { md: old, from, sec }; return done(); }
+    if (old) { const parts = await Lib.kvGet(`aip:${id}`).catch(() => null); if (aiRun !== run) return; desc = { md: old, parts, from, sec }; view = parts ? "parts" : "whole"; return done(); }
     const say = () => { msg.textContent = `${P.name} 正在${heard.includes("整首") ? "听整首歌" : "听歌"}写说明，已经 ${Math.round((Date.now() - began) / 1000)} 秒，一般要半分钟到两分钟…`; };
     say(); timer = setInterval(() => (aiRun === run ? say() : clearInterval(timer)), 1000);
     const a = Math.floor(from * SR), b = a + Math.floor(sec * SR);
     const b64 = await base64(await toMp3(mix.L.subarray(a, b), mix.R.subarray(a, b)));
     if (aiRun !== run) return;
     const md = await describeSong({ provider: prov, key, song: songName, b64, seconds: sec });
-    Lib.kvSet(id, md).catch(() => {});
+    Lib.kvSet(`ai2:${id}`, md).catch(() => {});
     if (aiRun !== run) return;
-    clearInterval(timer); desc = { md, from, sec }; done();
+    clearInterval(timer); desc = { md, from, sec }; view = "whole"; done();
   } catch (e) { clearInterval(timer); if (aiRun === run) msg.textContent = `说明没写成：${e.message}。可以点「重写说明」再试。`; }
   finally { clearInterval(timer); if (aiRun === run) $("aiGo").disabled = false; }
 }
+// 逐轨精听：把拆好的每一轨单独发给 AI，再写一遍。每一轨都按整首的时长收费，所以要用户自己点
+const liveRoots = () => STEMS.filter((s) => !stems[s].quiet);
+function partsUi() {
+  const can = !!(stems && desc && $("key").value.trim());
+  $("deep").hidden = !can || !!desc.parts; $("views").hidden = !desc?.parts;
+  if (can) { const n = liveRoots().length; $("deep").textContent = `逐轨精听（AI 费用再加约 ${n} 倍）`; $("deep").title = `把 ${n} 条有声音的轨分别发给 AI，每条都按整首的时长收费`; }
+  for (const b of $("views").children) b.setAttribute("aria-pressed", b.value === view);
+}
+for (const b of $("views").children) b.onclick = () => { view = b.value; if (item) { item = null; setLoop(null); } renderSounds(); };
+$("deep").onclick = async () => {
+  const made = stems, d = desc, provider = $("prov").value, key = $("key").value.trim(), msg = $("aiMsg"), id = aiKey(d.from, d.sec), roots = liveRoots(), parts = {}, bad = [], began = Date.now();
+  const gone = () => stems !== made || desc !== d;
+  let done = 0;
+  const say = () => { if (!gone()) msg.textContent = `${PROVIDERS[provider].name} 正在逐轨听，听完 ${done} / ${roots.length} 轨，已经 ${Math.round((Date.now() - began) / 1000)} 秒…`; };
+  $("deep").disabled = $("aiGo").disabled = true; say(); const timer = setInterval(say, 1000);
+  await Promise.all(roots.map(async (root) => {
+    try {
+      const n = Math.floor(d.sec * SR), [l, r] = pcm(stems[root]), b64 = await base64(await toMp3(l.subarray(0, n), r.subarray(0, n)));
+      if (gone()) return;
+      parts[root] = await describeSong({ provider, key, song: songName, b64, seconds: d.sec, track: root }); done++;
+    } catch (e) { bad.push([root, e.message]); }
+  }));
+  clearInterval(timer); $("deep").disabled = $("aiGo").disabled = false;
+  if (!Object.keys(parts).length || gone()) { if (!gone()) msg.textContent = `逐轨精听没成功：${bad[0][1]}。可以再点一次。`; return; }
+  if (!bad.length) Lib.kvSet(`aip:${id}`, parts).catch(() => {});
+  d.parts = parts; view = "parts"; if (item) { item = null; setLoop(null); }
+  msg.textContent = `${PROVIDERS[provider].name} 把 ${done} 条轨分别听了一遍。${bad.length ? `${bad.map(([r]) => INFO[r][0]).join("、")}没听成（${bad[0][1]}），先用听整首的说明。` : ""}右边可以切换两版对比。`;
+  renderSounds();
+};
 /* ---------- 歌曲结构：点一段就从那里开始放 ---------- */
-let sections = []; // 时间按原曲算
+let sections = [], secAt = -1; // 时间按原曲算
 const HUES = [[/chorus|drop/i, "#f2785c"], [/verse/i, "#7fa8f0"], [/bridge|break/i, "#c48be8"], [/build|inter/i, "#5fc9b0"]];
 function showSections() {
-  sections = [];
+  sections = []; secAt = -1;
   if (desc && mix) {
     const a = Math.floor(desc.from * SR), b = a + Math.floor(desc.sec * SR), L = mix.L.subarray(a, b), R = mix.R.subarray(a, b);
     sections = snapSections(L, R, parseSections(desc.md, desc.sec)).map((x) => ({ ...x, start: x.start + desc.from, end: x.end + desc.from }));
   }
-  for (const box of document.querySelectorAll(".sections")) {
-    box.hidden = !sections.length; box.replaceChildren();
-    if (sections[0]?.start > 0.5) box.append(el("i", { style: `flex-grow:${sections[0].start}` }));
-    for (const x of sections) {
+  // 拆好之前画在选文件的波形上面，拆好之后画在底部时间线上面
+  for (const [box, from, len, on] of [[$("secPick"), 0, mix?.dur, !stems], [$("secDock"), offset, dur, !!stems]]) {
+    box.hidden = !on || !sections.length; box.replaceChildren(); if (box.hidden) continue;
+    sections.forEach((x, k) => {
+      const s = Math.max(0, x.start - from), e = Math.min(len, x.end - from); if (e <= s) return;
       const color = /pre-?chorus/i.test(x.name) ? "#e8d15f" : (HUES.find(([re]) => re.test(x.name)) || [0, "#a89f91"])[1];
-      const b = el("button", { title: `${x.name}，${fmt(x.start)} 到 ${fmt(x.end)}${x.listen ? `\n${x.listen}` : ""}`, style: `flex-grow:${x.end - x.start};--c:${color}` },
-        el("b", { textContent: x.name.replace(/（(?!不确定).*?）/g, "").replace("（不确定）", " ?") }), el("small", { textContent: fmt(x.start) }));
-      b.onclick = () => {
-        $("secNow").textContent = about(x);
-        if (!stems) { $("secNow").textContent += "（拆好以后就能点着听）"; return; }
-        if (item || loop) { item = null; setLoop(null); }
-        seek(x.start - offset); if (!playing) play();
-      };
+      const b = el("button", { title: about(x), disabled: !stems, style: `left:${(s / len) * 100}%;width:${((e - s) / len) * 100}%;--c:${color}`, textContent: x.name.replace(/（(?!不确定).*?）/g, "").replace("（不确定）", " ?") });
+      b.dataset.k = k; b.onclick = () => { if (item || loop) { item = null; setLoop(null); } seek(s); if (!playing) play(); $("secNow").textContent = about(x); };
       box.append(b);
-    }
-    const rest = mix && sections.length ? mix.dur - sections.at(-1).end : 0;
-    if (rest > 0.5) box.append(el("i", { style: `flex-grow:${rest}` }));
+    });
   }
-  $("secNow").textContent = sections.length ? "点一段就从那里开始放。带问号的是 AI 不确定的。" : "";
+  $("secNow").textContent = sections.length ? "点一段就从那里开始放，带问号的是 AI 不确定的" : "";
 }
 const about = (x) => `${x.name}，${fmt(x.start)} 到 ${fmt(x.end)}${x.listen ? `：${x.listen}` : ""}`;
-let secAt = -1;
 function markSection(t) { // t 是原曲里的时间
   const i = sections.findIndex((x) => t >= x.start - 0.02 && t < x.end);
-  for (const box of document.querySelectorAll(".sections")) [...box.querySelectorAll("button")].forEach((b, k) => b.setAttribute("aria-current", k === i));
+  for (const b of $("secDock").children) b.setAttribute("aria-current", +b.dataset.k === i);
   if (playing && i >= 0 && i !== secAt) { secAt = i; $("secNow").textContent = about(sections[i]); }
 }
 
@@ -384,7 +446,7 @@ function gains() {
 }
 function marks() {
   if (!stems) return;
-  for (const n of all()) setIcon(n.play, playing && !item && solo === n.id);
+  for (const n of all()) for (const b of [n.play, n.play2]) if (b) setIcon(b, playing && !item && solo === n.id);
   for (const [b, x] of icons) setIcon(b, playing && item === x);
 }
 function setSolo(id) { solo = id; gains(); draw(); }
@@ -403,10 +465,10 @@ function playTrack(id) {
   }
   if (!playing) play();
 }
-function playItem(x, id) {
-  if (playing && item === x) { stop(); draw(); return; }
+function playItem(x, id, span) { // span：时间轴上点的那一段，不给就放最清楚的
+  if (playing && item === x && !span) { stop(); draw(); return; }
   if (!x.end) { item = null; if (loop) setLoop(null); if (playing) stop(); playTrack(id); item = x; marks(); return; } // 插件带来的分析没有时间点
-  item = x; setSolo(id); setLoop([x.start, x.end], true);
+  item = x; setSolo(id); setLoop(span || [x.start, x.end], true);
 }
 const now = () => {
   if (!playing) return pos;
@@ -436,37 +498,49 @@ function setLoop(l, start) {
   $("unloop").disabled = !loop; if (loop) pos = loop[0];
   if (was || start) play(); draw();
 }
-function tick() { draw(); if (playing) requestAnimationFrame(tick); }
-function draw() {
-  if (!stems) return;
+function tick() { moveHead(); if (playing) requestAnimationFrame(tick); }
+// 播放线只有一条，竖着穿过所有轨；底部时间线上的那条和它在同一个位置
+function moveHead() {
   const t = Math.max(0, now());
   $("time").textContent = `${fmt(offset + t)} / ${fmt(offset + dur)}`; markSection(offset + t);
-  for (const n of all()) wave(n.cv, n.peaks, n.color, dur, { at: t, loop });
+  for (const x of document.querySelectorAll(".playhead i")) x.style.left = `${Math.min(1, t / dur) * 100}%`;
 }
-function wave(cv, pk, color, total, { at, loop, hi } = {}) {
+function draw() {
+  if (!stems) return;
+  moveHead();
+  const W = $("line").clientWidth, step = [1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => (s / dur) * W >= 60) || 600, ticks = [];
+  for (let t = Math.ceil(offset / step) * step - offset; t < dur; t += step) ticks.push(t);
+  for (const { cv, pk, color, spans } of lanes) wave(cv, pk, color, dur, { loop, spans, ticks });
+  wave($("line"), linePk, "#d8cfc0", dur, { loop, ticks, label: true });
+}
+function wave(cv, pk, color, total, { loop, hi, spans, ticks = [], label } = {}) {
   const d = devicePixelRatio || 1, W = Math.round(cv.clientWidth * d), H = Math.round(cv.clientHeight * d);
   if (!W) return;
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-  const g = cv.getContext("2d"), x = (s) => (s / total) * W; g.clearRect(0, 0, W, H);
+  const g = cv.getContext("2d"), x = (s) => (s / total) * W, top = label ? 16 * d : 0; g.clearRect(0, 0, W, H);
+  g.fillStyle = "#ffffff12"; for (const t of ticks) g.fillRect(Math.round(x(t)), 0, d, H);
+  if (label) { g.fillStyle = "#a89f91"; g.font = `${11 * d}px system-ui`; g.textBaseline = "top"; for (const t of ticks) if (W - x(t) > 30 * d) g.fillText(fmt(offset + t), x(t) + 4 * d, 1.5 * d); }
   const zone = hi || loop;
-  if (zone) { g.fillStyle = "#ffffff14"; g.fillRect(x(zone[0]), 0, x(zone[1]) - x(zone[0]), H); }
-  const step = 3 * d;
+  if (zone) { g.fillStyle = "#ffffff1c"; g.fillRect(x(zone[0]), top, x(zone[1]) - x(zone[0]), H); }
+  g.fillStyle = color; g.globalAlpha = 0.22;
+  for (const [a, b] of spans || []) { g.beginPath(); g.roundRect(x(a), 0, Math.max(3 * d, x(b) - x(a)), H, 4 * d); g.fill(); }
+  const step = 3 * d, lit = hi ? [hi] : spans, room = H - top;
   for (let px = 0; px < W; px += step) {
-    const v = pk[Math.min(pk.length - 1, Math.floor((px / W) * pk.length))], h = Math.max(d, Math.pow(Math.min(1, v), 0.7) * H * 0.94), s = (px / W) * total;
-    g.globalAlpha = hi ? (s >= hi[0] && s <= hi[1] ? 1 : 0.3) : s <= at ? 1 : 0.5;
-    g.fillStyle = color; g.fillRect(px, (H - h) / 2, 2 * d, h);
+    const v = pk[Math.min(pk.length - 1, Math.floor((px / W) * pk.length))], h = Math.max(d, Math.pow(Math.min(1, v), 0.7) * room * 0.94), s = (px / W) * total;
+    g.globalAlpha = !lit ? 0.85 : lit.some(([a, b]) => s >= a && s <= b) ? 1 : hi ? 0.3 : 0.16;
+    g.fillRect(px, top + (room - h) / 2, 2 * d, h);
   }
   g.globalAlpha = 1;
-  if (at != null) { g.fillStyle = "#f3ede3"; g.fillRect(x(at), 0, 1.5 * d, H); }
 }
-function dragLoop(cv) {
+function dragLoop(cv, click) { // click(秒) 返回 true 表示它已经处理了
   let from = null;
   const at = (e) => { const r = cv.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur; };
   cv.onpointerdown = (e) => { from = at(e); cv.setPointerCapture(e.pointerId); };
   cv.onpointerup = (e) => {
     if (from == null) return;
-    item = null; // 自己选了位置，不再算在循环那条音色
     const b = at(e), a = from; from = null;
+    if (Math.abs(b - a) <= 0.4 && click?.(b)) return;
+    item = null; // 自己选了位置，不再算在循环那条音色
     if (Math.abs(b - a) > 0.4) setLoop([Math.min(a, b), Math.max(a, b)], true);
     else if (loop && (b < loop[0] || b > loop[1])) { setLoop(null); seek(b); } else seek(b);
   };
@@ -484,6 +558,7 @@ function seg(id, items, set) {
 }
 seg("band", [["all", "全部", "不过滤"], ["low", "低", "250 Hz 以下：底鼓、贝斯"], ["mid", "中", "250 到 2000 Hz：和弦、人声主体"], ["high", "高", "2000 Hz 以上：镲片、气声、亮的合成器"]], (v) => { band = v; });
 seg("ms", [["all", "全部", "正常立体声"], ["center", "中间", "左右一样的声音：主唱、贝斯、Lead"], ["side", "两侧", "左右不一样的声音：铺底、叠加的合成器、混响。单声道的声音会变安静"]], (v) => { ms = v; });
+dragLoop($("line"));
 $("play").onclick = () => (playing ? (stop(), draw()) : play());
 $("all").onclick = () => { for (const n of all()) n.mute = false; if (item) { item = null; setLoop(null); } setSolo(null); };
 $("unloop").onclick = () => { const p = now(); item = null; setLoop(null); seek(p); };

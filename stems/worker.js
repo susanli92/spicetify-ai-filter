@@ -1,7 +1,7 @@
 // 在后台线程里跑分离模型，页面不会卡。
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs";
-import { SEG } from "./dsp.js?v=0.9.20";
-import { splitDrums, splitVocals, splitCymbals } from "./spec.js?v=0.9.20";
+import { SEG } from "./dsp.js?v=0.9.21";
+import { splitDrums, splitVocals, splitCymbals } from "./spec.js?v=0.9.21";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)) : 1;
