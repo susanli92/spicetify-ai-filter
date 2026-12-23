@@ -1,3 +1,4 @@
+import { decodeSong } from "../stems/dsp.js";
 import { JSDOM } from "jsdom";
 import "fake-indexeddb/auto";
 import fs from "fs";
@@ -199,6 +200,7 @@ const oa0 = oaCalls.length; w.document.querySelector('[data-a="prod"]').click();
 for (let i=0;i<40 && oaCalls.length===oa0;i++) await new Promise(r=>setTimeout(r,200));
 await new Promise(r=>setTimeout(r,500));
 console.log("PROD oa calls:", oaCalls.slice(oa0), "| md:", w.document.querySelector(".aif-md")?.nextElementSibling?.textContent.trim().slice(0,80));
+{ const h = w.document.querySelector('[data-a="stems"]')?.href || ""; const o = decodeSong(h.slice(h.indexOf("#"))); console.log("STEMS link:", h.split("#")[0], "| song:", o?.t, "-", o?.a, "| analysis chars:", o?.p?.length); }
 w.document.querySelector('[data-tab="filter"]').click();
 const msc = () => [...w.document.querySelectorAll("[data-msrc]")].map(x=>x.dataset.msrc+(x.classList.contains("inc")?"+":"-")+x.querySelector("small").textContent).join(",");
 console.log("MOODSRC:", msc(), "| moods:", w.AIFilter.analyses.get("spotify:playlist:PL1").facets.moods.length);

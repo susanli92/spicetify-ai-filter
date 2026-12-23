@@ -14,13 +14,14 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.14
+## 当前版本：v0.9.15
 
 ## 文件
 
 - `ai-filter.js`：整个插件（单文件，约 3600 行）
 - `install.ps1` / `install.sh` / `uninstall.ps1`：一键安装 / 卸载
 - `manifest.json`、`README.md`（中文用户说明）、`LICENSE`（MIT）
+- `stems/`：独立网页「拆开听」（GitHub Pages），见下文
 - `tests/`：jsdom 模拟环境测试，见下文
 
 ## 功能一览
@@ -32,6 +33,7 @@
   - 本地歌曲：先按歌名+艺人去 Spotify 曲库找同一首，借用那首的试听；找不到再走 YouTube 或推测。
   - 打标签用的模型可选豆包 / OpenAI / Gemini；每个标签记录了是哪个模型打的（`tags.model`），所以可以「只重打不是当前模型打的」或「全部重打」。
 - **音色乐器分析**（v0.9.14 之前叫「音乐制作分析」，代码里仍用 `prod` 命名）：按 鼓 → 人声 → Lead → Chord → Pad → FX → Bass → 其他 逐类列出具体音色和乐器，不再写节奏、和声、编曲、混音和制作建议（用户 2026-12-24 要求）。提示词是 `PROD_SYSTEM`；改输出格式时把 `PROD_VER` 加 1，旧格式的缓存就不再显示。可选豆包 / OpenAI（中等思考（默认）、少量思考、深度思考）/ Gemini。
+- **拆开听每种乐器**（v0.9.15）：「正在听」页的链接，打开 `stems/` 网页，只带歌名、歌手、Spotify 地址和已有的音色乐器分析（放在 `#s=` 后面，base64url JSON），不带音频和 Key。
 - **模型对比测试**：同一段试听让多个模型并排判断。
 - **推荐**：用种子歌走 Spotify 电台和 Last.fm 相似歌，被越多种子命中排越前；可套用当前筛选条件。不用 AI。
 - **播放栏**：
@@ -62,6 +64,18 @@
 - **本地存储**：
   - IndexedDB `ai-filter-cache`，有 `tracks`、`artists`、`albums`、`tags` 四个表。标签的键：Spotify 歌用歌曲 ID，本地歌用完整的 `spotify:local:` 地址（`tagKeyOf()`）；音色乐器分析的键是 `prod:{id}`（带格式版本 `v`）。
   - 设置同时存在 localStorage `aif:settings:v1` 和 IndexedDB `ai-filter-settings`，防止丢失。
+
+## 「拆开听」网页（`stems/`）
+
+地址：https://susanli92.github.io/spicetify-ai-filter/stems/ （GitHub Pages，main 分支根目录）。纯静态，没有构建步骤。**仓库改成私有后，免费账号的 Pages 会停掉，网页就打不开。**
+
+- **音频只用用户自己的本地文件**（用户硬盘里约 2000 首）。Spotify 开发者政策禁止把它的音频（包括 30 秒试听）送进机器学习模型，不要改成拿试听来拆。
+- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 和 FLAC 标签、匹配歌名；`spotify.js` 登录（PKCE）、搜歌、正在播放、封面；`worker.js` 跑模型；`ai.js` 让 AI 听某一轨；`app.js` 界面；`sw.js` 补多线程响应头。
+- **模型**：HT-Demucs 6s（鼓、贝斯、其他、人声、吉他、钢琴），第一次从 Hugging Face 下载 285 MB，存在 Cache API。有 WebGPU 用显卡，否则用处理器多线程。只能用 `kramp/htdemucs-6s-webgpu-onnx`：`StemSplitio` 原版在 onnxruntime-web 里建不起来（`ConstantOfShape` 没有实现，实测）。Lead / Pad / FX 模型分不开，都在「其他」里，所以加了频段、中间/两侧，以及 AI 说明里可点的时间点。
+- **本地音乐库**：`showDirectoryPicker` 选一次，句柄存 IndexedDB；歌名和歌手都对上（0.8 分以上）才自动打开，否则列出候选让用户挑。
+- **连接 Spotify**：用户自己在开发者后台建应用，填 Client ID（需要 Premium）。没连接时，从插件打开的歌仍有封面和播放器；从本地列表点开的歌只有「在 Spotify 搜这首歌」链接。
+- **响应头的坑**：`sw.js` 加的 COEP 会让 Spotify 嵌入播放器拿不到登录状态，所以只在没有 WebGPU 时才安装。
+- 测试：`tests/stems.mjs`（计算、匹配、标签）。界面和真实模型是临时用 Playwright 测的，没有放进仓库。Playwright 的 `route.fulfill` 发不了 285 MB 的模型，会让浏览器崩掉，要用本地 http 服务器提供。
 
 ## AI 接口
 
@@ -96,7 +110,7 @@
 ```
 cd tests
 npm install        # 第一次需要（jsdom、fake-indexeddb）
-npm test           # 依次跑 test / liked / queue / persist
+npm test           # 依次跑 test / liked / queue / persist / stems
 ```
 
 - `test.mjs`：主测试，大约 2–3 分钟。模拟了 Spotify、豆包（含额度用完）、OpenAI、Gemini、MusicBrainz、社区缓存；覆盖筛选、重新打标签、标签条、制作分析选模型、情绪来源、音色筛选、发行日期列和排序、播放栏信息、本地歌匹配。
@@ -109,6 +123,7 @@ npm test           # 依次跑 test / liked / queue / persist
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
+  - 「拆开听」网页：在用户电脑上的速度、真实歌曲的分离效果、本地文件匹配准不准、三家 AI 说明能不能用（AI 和 Spotify 登录只用模拟接口测过）
   - 音色乐器分析的效果：分类准不准、乐器写得够不够具体（v0.9.14，测试是模拟接口，没用真实模型听过）
   - 点赞页筛选后能不能正常显示（v0.9.5）
   - 发行日期列的列宽和对齐
