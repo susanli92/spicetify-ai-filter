@@ -1,5 +1,6 @@
 // 「拆开听」网页的计算部分，以及插件带过去的链接能不能解开
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as D from "../stems/dsp.js";
 import * as S from "../stems/spec.js";
 
@@ -27,6 +28,24 @@ const enc = Buffer.from(JSON.stringify({ t: "晴天 🎸", a: "x", p: md })).toS
 assert.equal(D.decodeSong("#s=" + enc).t, "晴天 🎸");
 assert.equal(D.decodeSong("#s=@@"), null);
 console.log("STEMS ok");
+
+/* AI 听整首写的说明：时间点、结构、分界校准 */
+const ai = "### 鼓\n- **厚实短尾底鼓（Sampled Acoustic Kick）**：低频圆厚。（不确定） [1:02-1:09]\n### Pad\n- **铺底（Pad）**：宽 【0:05–0:11】\n### 结构\n- **Intro（前奏）**：只有鼓 [0:00-0:08]\n- **Verse 1（主歌）**：人声进来 [0:08-0:21]\n- **Outro（尾奏）（不确定）**：收掉鼓 [0:21-0:30]";
+const pa = D.splitAnalysis(ai);
+assert.deepEqual(pa.drums, [{ cat: "鼓", text: "厚实短尾底鼓（Sampled Acoustic Kick）：低频圆厚。（不确定）", name: "厚实短尾底鼓（Sampled Acoustic Kick）", listen: "低频圆厚。（不确定）", start: 62, end: 69 }]);
+assert.deepEqual(pa.other.map((x) => [x.cat, x.start, x.end]), [["Pad", 5, 11]]); // 结构不能混进音色
+const secs = D.parseSections(ai, 30);
+assert.deepEqual(secs.map((x) => [x.name, x.start, x.end]), [["Intro（前奏）", 0, 8], ["Verse 1（主歌）", 8, 21], ["Outro（尾奏）（不确定）", 21, 30]]);
+assert.deepEqual(D.parseSections(md, 30), []);
+const song = Float32Array.from({ length: D.SR * 30 }, (_, i) => { const t = i / D.SR; return Math.sin(t * 700) * (t < 9.5 ? 0.02 : 0.3) + (t > 19.8 ? 0 : (Math.random() - 0.5) * 0.2); });
+const sn = D.snapSections(song, song, secs);
+assert.ok(Math.abs(sn[1].start - 9.5) < 0.25 && Math.abs(sn[2].start - 19.8) < 0.25 && sn[0].end === sn[1].start && sn[2].end === 30, JSON.stringify(sn));
+const flat = song.map((_, i) => Math.sin(i / 30) * 0.2);
+assert.deepEqual(D.snapSections(flat, flat, secs).map((x) => x.start), [0, 8, 21]); // 没有变化就不动
+const lines = (f, n) => readFileSync(new URL(f, import.meta.url), "utf8").match(new RegExp(`const ${n} = \\[\\n([\\s\\S]*?)\\n\\s*\\]\\.join`))[1].split("\n").map((x) => x.trim());
+const mine = lines("../stems/ai.js", "SYSTEM"), diff = lines("../ai-filter.js", "PROD_SYSTEM").filter((x) => !mine.includes(x));
+assert.ok(diff.length <= 2, "插件的 PROD_SYSTEM 改了，stems/ai.js 也要改：\n" + diff.join("\n"));
+console.log("AI NOTES ok");
 
 /* 二次拆分：频谱来回、切块、镲片分长短、音色归类 */
 const N = 44100 * 13, noise = () => Float32Array.from({ length: N }, () => Math.random() - 0.5), nl = noise(), nr = noise();
@@ -104,7 +123,6 @@ assert.deepEqual(tr.map((x) => [x.name, x.count, x.kids.length]).sort(), [["Disc
 console.log("LIBRARY ok");
 
 /* 网页文件的版本号要和插件一致，否则浏览器会用到旧文件 */
-const { readFileSync } = await import("node:fs");
 const ver = readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8").match(/const VERSION = "([^"]+)"/)[1];
 const vs = ["index.html", "worker.js"].flatMap((f) => readFileSync(new URL(`../stems/${f}`, import.meta.url), "utf8").match(/\?v=[\d.]+/g));
 assert.ok(vs.length === 7 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 和 worker.js 的 ?v= 要改成 ${ver}`);
