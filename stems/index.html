@@ -19,12 +19,13 @@ button:hover:not(:disabled) { border-color:var(--dim); }
 button:disabled { opacity:.45; cursor:default; }
 button.main { background:var(--hot); color:#241a08; border-color:var(--hot); font-weight:600; }
 :focus-visible { outline:2px solid var(--hot); outline-offset:2px; }
-.song { display:flex; gap:16px; margin-top:22px; align-items:center; }
-.song img { display:block; border-radius:8px; background:var(--panel); } .song iframe { display:block; width:100%; height:152px; border:0; border-radius:12px; margin-bottom:4px; }
 #browser { display:grid; grid-template-columns:250px minmax(0,1fr); gap:12px 20px; margin-top:14px; }
 #q { grid-column:1/-1; width:100%; }
-#dirs,#hits { height:min(520px,62vh); overflow:auto; overscroll-behavior:contain; }
-#dirs { border-right:1px solid var(--line); padding-right:12px; }
+#side,#hits { height:min(520px,62vh); }
+#dirs,#hits { overflow:auto; overscroll-behavior:contain; }
+#side { display:flex; flex-direction:column; gap:10px; border-right:1px solid var(--line); padding-right:12px; min-width:0; } #dirs { flex:1; min-height:0; }
+.root { display:flex; align-items:center; } .root button:first-child { flex:1; min-width:0; }
+#dirs .del { flex:none; width:28px; padding:6px 0; justify-content:center; color:var(--dim); } #dirs .del::before { display:none; } #dirs .del:hover { color:var(--ink); }
 #dirs button { display:flex; width:100%; gap:8px; border:0; border-radius:6px; padding:6px 10px; padding-left:calc(10px + var(--d,0) * 16px); text-align:left; font-size:14px; }
 #dirs button::before { content:""; flex:none; align-self:center; border:4px solid transparent; border-left:5px solid var(--dim); border-right:0; visibility:hidden; }
 #dirs button[aria-expanded]::before { visibility:visible; } #dirs button[aria-expanded=true]::before { transform:rotate(90deg); }
@@ -87,8 +88,7 @@ details { margin-top:18px; } #spBox { margin-top:30px; } summary { cursor:pointe
 a { color:var(--hot); }
 @media (max-width:760px) {
   main { padding:24px 16px; } body { padding-bottom:230px; }
-  #browser { grid-template-columns:minmax(0,1fr); } #dirs { height:auto; max-height:170px; border-right:0; border-bottom:1px solid var(--line); padding:0 0 8px; }
-  .song { align-items:flex-start; } .song img { width:80px; height:80px; }
+  #browser { grid-template-columns:minmax(0,1fr); } #side { height:auto; border-right:0; border-bottom:1px solid var(--line); padding:0 0 8px; } #dirs { max-height:170px; }
   .track .top { grid-template-columns:1fr; gap:10px; } .more { margin-left:0; } #dock .in { padding:10px 16px; }
 }
 </style>
@@ -98,18 +98,14 @@ a { color:var(--hot); }
   <header><h1 id="title">把一首歌拆成一件件乐器来听</h1>
   <p id="sub">选一首本地音乐，点「分析」，网页会在你自己的电脑上把它拆成鼓、贝斯、人声、吉他、钢琴和其他。文件不会上传。</p></header>
 
-  <section class="song" id="song" hidden>
-    <a id="coverLink" target="_blank" rel="noopener"><img id="cover" alt="专辑封面，点开在 Spotify 播放" width="152" height="152"></a>
-    <div class="grow" id="player"></div>
-  </section>
   <p id="nowMsg" hidden></p>
 
   <section class="box" id="lib">
     <div class="row"><b class="grow" id="libTitle">我的本地音乐</b><button id="toggleLib" hidden></button><button id="folder" class="main">选择音乐文件夹</button></div>
-    <p class="dim small" id="libMsg" aria-live="polite" style="margin:8px 0 0">选一次就会记住。之后可以直接搜，Spotify 里的歌也会自动对上文件。</p>
+    <p class="dim small" id="libMsg" aria-live="polite" style="margin:8px 0 0">选一次就会记住，可以加好几个。之后可以直接搜，Spotify 里的歌也会自动对上文件。</p>
     <div id="browser" hidden>
       <input type="search" id="q" placeholder="搜全部歌曲：歌名、歌手或文件夹" aria-label="搜本地音乐">
-      <nav id="dirs" aria-label="文件夹"></nav>
+      <div id="side"><button id="addDir">＋ 添加文件夹</button><nav id="dirs" aria-label="文件夹"></nav></div>
       <div id="hits"></div>
     </div>
     <div id="mini" hidden>
@@ -137,7 +133,7 @@ a { color:var(--hot); }
 
   <section id="tracks" hidden></section>
 
-  <details id="spBox"><summary>连接 Spotify（给本地歌配封面和播放器，跟着正在播放的歌找文件）</summary><div class="box">
+  <details id="spBox"><summary>连接 Spotify（跟着正在播放的歌，自动找到本地文件）</summary><div class="box">
     <div id="spOff"><p style="margin:0 0 10px">只需要设置一次，要用 Premium 账号：</p>
       <ol style="margin:0 0 14px;padding-left:22px"><li>打开 <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify 开发者后台</a>，点 Create app，名字和说明随便填，勾选 Web API。</li>
       <li>Redirect URI 填这个：<code id="redir"></code> <button class="small" id="copyRedir" style="padding:1px 9px">复制</button></li>
@@ -158,6 +154,8 @@ a { color:var(--hot); }
   <span class="row"><span class="dim small">频段</span><span class="seg" id="band"></span></span>
   <span class="row"><span class="dim small">位置</span><span class="seg" id="ms"></span></span>
 </div></div>
-<script type="module" src="app.js"></script>
+<!-- 带版本号，更新后浏览器不会新旧文件混用；改版本时一起改 -->
+<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.17", "./library.js": "./library.js?v=0.9.17", "./spotify.js": "./spotify.js?v=0.9.17", "./ai.js": "./ai.js?v=0.9.17" } }</script>
+<script type="module" src="app.js?v=0.9.17"></script>
 </body>
 </html>
