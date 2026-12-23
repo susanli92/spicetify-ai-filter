@@ -1,4 +1,4 @@
-// Spotify 部分只用歌曲信息：封面、链接、官方播放器、正在播放的歌名。不取音频。
+// Spotify 部分只用来知道正在播放哪首歌（歌名、歌手）。不取音频。
 const KEY = "stems:sp";
 export const redirectUri = () => location.origin + location.pathname;
 const load = () => { try { return JSON.parse(localStorage[KEY] || "{}"); } catch (_) { return {}; } };
@@ -43,18 +43,7 @@ async function api(path) {
   if (!res.ok) throw new Error({ 401: "Spotify 登录过期了，请重新连接", 403: "Spotify 拒绝了请求，确认应用是用你自己的 Premium 账号建的", 429: "Spotify 请求太频繁，过一会儿再试" }[res.status] || `Spotify 出错（${res.status}）`);
   return res.json();
 }
-// 本地歌曲没有 id
-const pack = (t) => ({ id: t.id || "", title: t.name, artist: (t.artists || []).map((a) => a.name).filter(Boolean).join(", "), cover: t.album?.images?.[0]?.url || "" });
 export async function nowPlaying() {
   const j = await api("/me/player/currently-playing");
-  return j?.item && j.currently_playing_type === "track" ? pack(j.item) : null;
-}
-export async function searchTracks(title, artist) {
-  const j = await api(`/search?${new URLSearchParams({ q: `${title} ${artist || ""}`.trim(), type: "track", limit: 10 })}`);
-  return (j?.tracks?.items || []).filter((t) => t?.id).map(pack);
-}
-export const trackId = (uri) => (String(uri || "").match(/^spotify:track:([A-Za-z0-9]{22})$/) || [])[1] || "";
-// 不登录也能拿封面
-export async function coverOf(id) {
-  try { return (await (await fetch(`https://open.spotify.com/oembed?url=https://open.spotify.com/track/${id}`)).json()).thumbnail_url || ""; } catch (_) { return ""; }
+  return j?.item && j.currently_playing_type === "track" ? { title: j.item.name, artist: (j.item.artists || []).map((a) => a.name).filter(Boolean).join(", ") } : null;
 }

@@ -12,7 +12,7 @@ const SHOW = [ // 页面上的顺序
 ];
 
 // 没有显卡加速时要靠多线程，需要 sw.js 补响应头；第一次要刷新一下才生效。
-// 有显卡加速就不装，因为那些响应头会让 Spotify 播放器登录不了。
+// 有显卡加速就用不着。
 async function setupThreads() {
   if (!("serviceWorker" in navigator) || window.crossOriginIsolated) return;
   let gpu = null;
@@ -54,8 +54,7 @@ async function openFile(f, item) {
     mix = { L, R, dur: L.length / SR, name: f.name.replace(/\.[^.]+$/, ""), peaks: peaks(L, R, 900) };
   } catch (_) { showErr("这个文件打不开。请换成 mp3、flac、wav 或 m4a；从音乐 App 缓存里拿到的加密文件不能用。"); return false; }
   $("fname").textContent = f.name; drop.hidden = true; setLibOpen(false); $("pick").hidden = false; $("prog").hidden = true;
-  if (!song || Lib.score(item, song.t, song.a) < 0.4 && !item.chosen) setSong({ t: item.title, a: item.artist, item }); // 换成了别的歌
-  else if (!song.item) { song.item = item; localCover(song, songNo); }
+  if (!song || Lib.score(item, song.t, song.a) < 0.4 && !item.chosen) setSong({ t: item.title, a: item.artist }); // 换成了别的歌
   setLen();
   return true;
 }
@@ -309,96 +308,113 @@ addEventListener("keydown", (e) => {
   else if (e.key >= "1" && e.key <= "6") { const id = SHOW[e.key - 1][0]; setSolo(solo === id ? null : id, true); }
   else if (e.key === "0") $("all").click();
 });
-/* ---------- 当前歌曲：封面、播放器、分析 ---------- */
-let songNo = 0;
-// o: { t 歌名, a 歌手, p 插件的分析, id Spotify 歌曲 ID, cover }
-async function setSong(o) {
-  const no = ++songNo;
+/* ---------- 当前歌曲 ---------- */
+// o: { t 歌名, a 歌手, p 插件的分析 }
+function setSong(o) {
   song = o; songName = `${o.t}${o.a ? ` - ${o.a}` : ""}`; notes = splitAnalysis(o.p);
   document.title = `拆开听：${o.t}`; $("title").textContent = songName;
   $("sub").textContent = "音频用的是你电脑里的文件，只在本机处理，不会上传。";
-  $("song").hidden = true;
-  if (!o.id && Sp.connected()) {
-    try {
-      const hit = (await Sp.searchTracks(o.t, o.a)).find((x) => Lib.score({ title: x.title, artist: x.artist, file: x.title, path: "" }, o.t, o.a) >= (o.a ? 0.8 : 0.6));
-      if (hit) { o.id = hit.id; o.cover = hit.cover; }
-    } catch (e) { libMsg(e.message); }
-  }
-  if (no !== songNo) return;
-  const box = $("player"); box.replaceChildren(); $("song").hidden = false; $("coverLink").hidden = true;
-  const url = o.id ? `https://open.spotify.com/track/${o.id}` : `https://open.spotify.com/search/${encodeURIComponent(songName)}`;
-  if (o.id) {
-    const f = el("iframe", { title: "Spotify 播放器", allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" });
-    if (window.crossOriginIsolated) f.credentialless = true;
-    f.src = `https://open.spotify.com/embed/track/${o.id}`; box.append(f);
-  }
-  box.append(el("a", { href: url, target: "_blank", rel: "noopener", className: "small", textContent: o.id ? "在 Spotify 打开" : "在 Spotify 搜这首歌" }));
-  if (o.id && !o.cover) o.cover = await Sp.coverOf(o.id);
-  if (no !== songNo) return;
-  $("coverLink").href = url;
-  if (o.id && /^https:/.test(o.cover)) { $("cover").src = o.cover; $("coverLink").hidden = false; } else localCover(o, no);
-}
-// Spotify 上没找到封面时，用文件自带的
-let coverUrl = "";
-async function localCover(o, no) {
-  if (!o.item?.getFile || (o.id && o.cover)) return;
-  const b = await Lib.coverBlob(o.item);
-  if (!b || no !== songNo || (o.id && o.cover)) return;
-  URL.revokeObjectURL(coverUrl); coverUrl = URL.createObjectURL(b);
-  $("cover").src = coverUrl; $("coverLink").hidden = false;
 }
 
-/* ---------- 本地音乐库 ---------- */
-let lib = [], pendingDir = null;
+/* ---------- 本地音乐库：可以有好几个文件夹 ---------- */
+let lib = [], roots = []; // roots: { name 显示名, dir 文件夹句柄, items, pending 等浏览器许可 }
+let scanning = false;
 function libMsg(t) { $("libMsg").textContent = t; }
-async function useSource(src) {
-  $("folder").disabled = true; libMsg("正在找歌…");
-  try {
-    lib = await Lib.scan(src, (n, d) => libMsg(d ? `正在读歌名：${d} / ${n}` : `找到 ${n} 首…`));
-    tree = Lib.folderTree(lib); folder = ""; opened.clear(); $("q").value = "";
-    for (const u of thumbs.values()) if (u) URL.revokeObjectURL(u);
-    thumbs.clear();
-    $("folder").textContent = "换文件夹"; $("folder").className = "";
-    $("libTitle").textContent = `我的本地音乐（${lib.length} 首）`;
-    if (!lib.length) { setLibOpen(false); libMsg("这个文件夹里没找到音频文件，换一个试试。"); }
-    else if (song && !mix) matchSong();
-    else { showHits(); if (mix) setLibOpen(false); }
-  } catch (e) { libMsg(`读不了这个文件夹：${e.message}`); }
-  finally { $("folder").disabled = false; }
+const saveRoots = () => Lib.kvSet("dirs", roots.filter((r) => r.dir).map((r) => r.dir));
+function newRoot(name, dir) { // 重名的加编号，路径才不会混
+  let n = name || "音乐";
+  for (let i = 2; roots.some((r) => r.name === n); i++) n = `${name} (${i})`;
+  const r = { name: n, dir, items: [], pending: false };
+  roots.push(r); return r;
 }
-$("folder").onclick = async () => {
-  if (busy) return;
-  if (pendingDir) { // 上次选过，浏览器要再点一次确认
-    const d = pendingDir; pendingDir = null;
-    if ((await d.requestPermission({ mode: "read" }).catch(() => "")) === "granted") return useSource(d);
-    $("folder").textContent = "选择音乐文件夹"; return libMsg("没有得到读取许可，可以重新选文件夹。");
-  }
+async function readRoot(r, src = r.dir) {
+  libMsg(`正在读「${r.name}」…`);
+  try { r.items = await Lib.scan(src, `${r.name}/`, (n, d) => libMsg(d ? `正在读「${r.name}」：${d} / ${n}` : `「${r.name}」里找到 ${n} 首…`)); r.pending = false; r.error = ""; }
+  catch (e) { r.items = []; r.error = "读不到，可能被移动了，或硬盘没连上"; }
+}
+function rebuild() {
+  lib = roots.flatMap((r) => r.items).sort((a, b) => a.title.localeCompare(b.title, "zh"));
+  const t = Lib.folderTree(lib);
+  tree = roots.map((r) => ({ kids: [], count: 0, ...t.find((x) => x.name === r.name), name: r.name, path: `${r.name}/`, root: r }));
+  if (roots.length === 1) opened.add(`${roots[0].name}/`);
+  if (folder && !tree.some((x) => folder.startsWith(x.path))) folder = "";
+  $("libTitle").textContent = lib.length ? `我的本地音乐（${lib.length} 首）` : "我的本地音乐";
+  const wait = roots.some((r) => r.pending);
+  $("folder").hidden = roots.length > 0 && !wait; $("folder").textContent = wait ? "继续用上次的文件夹" : "选择音乐文件夹";
+}
+// 一次只读一批，读的时候不让再加
+async function withScan(fn) {
+  if (scanning) return libMsg("还在读文件夹，读完再加。");
+  scanning = true; $("folder").disabled = true;
+  try { await fn(); } finally { scanning = false; $("folder").disabled = false; rebuild(); }
+}
+async function connectPending() {
+  await withScan(async () => {
+    for (const r of roots.filter((x) => x.pending)) {
+      if ((await r.dir.requestPermission({ mode: "read" }).catch(() => "")) === "granted") await readRoot(r);
+    }
+  });
+  afterLoad();
+}
+function afterLoad() {
+  if (song && !mix && lib.length) return matchSong();
+  const wasOpen = !$("browser").hidden || !mix;
+  showHits(); if (!wasOpen) setLibOpen(false);
+  if (roots.some((r) => r.pending)) libMsg("浏览器要你点一下「继续用上次的文件夹」，才能再次读取。弹窗里选「每次访问都允许」，以后就不用点了。");
+}
+async function addFolder() {
+  if (scanning) return libMsg("还在读文件夹，读完再加。");
   if (!window.showDirectoryPicker) return $("folderFiles").click();
   let d;
   try { d = await showDirectoryPicker({ id: "music", startIn: "music", mode: "read" }); }
   catch (e) { if (e.name !== "AbortError") libMsg(`打不开文件夹：${e.message}`); return; }
-  await Lib.kvSet("dir", d); useSource(d);
+  for (const r of roots.filter((x) => x.dir)) {
+    if (await r.dir.resolve(d).catch(() => null)) return libMsg(`「${d.name}」已经在「${r.name}」里了，不用再加。`);
+  }
+  for (const r of [...roots]) if (r.dir && await d.resolve(r.dir).catch(() => null)) roots.splice(roots.indexOf(r), 1); // 新加的包含旧的，留大的就行
+  await finishAdd(newRoot(d.name, d));
+}
+async function finishAdd(r, src) {
+  await withScan(() => readRoot(r, src));
+  await saveRoots();
+  if (song && !mix && Lib.findMatches(r.items, song.t, song.a)[0]?.s >= 0.8) return matchSong();
+  folder = `${r.name}/`; $("q").value = "";
+  showHits(null, r.error ? `「${r.name}」${r.error}。` : r.items.length ? `已添加「${r.name}」，${r.items.length} 首。` : `「${r.name}」里没找到音频文件。`);
+}
+async function removeRoot(r) {
+  if (scanning) return libMsg("还在读文件夹，读完再移除。");
+  roots.splice(roots.indexOf(r), 1); await saveRoots(); rebuild();
+  if (roots.length) showHits(null, `已从列表移除「${r.name}」，电脑里的文件没有动。`); else { setLibOpen(false); libMsg(`已从列表移除「${r.name}」，电脑里的文件没有动。`); }
+}
+$("folder").onclick = () => (roots.some((r) => r.pending) ? connectPending() : addFolder());
+$("addDir").onclick = addFolder;
+$("folderFiles").onchange = (e) => { // 不支持选文件夹句柄的浏览器：能用，但下次要重新选
+  const fs = [...e.target.files]; e.target.value = "";
+  if (fs.length) finishAdd(newRoot(fs[0].webkitRelativePath.split("/")[0]), fs.map((f) => ({ path: f.webkitRelativePath.split("/").slice(1).join("/"), file: f.name, getFile: async () => f })));
 };
-$("folderFiles").onchange = (e) => useSource([...e.target.files].map((f) => ({ path: f.webkitRelativePath, file: f.name, getFile: async () => f })));
 // 左边：文件夹
 let tree = [], folder = "", shownList = null; // folder 为空是全部；shownList 是「不确定是哪一个」的候选
 const opened = new Set();
 function renderDirs() {
   const box = $("dirs"), top = box.scrollTop; box.replaceChildren();
-  const add = (name, path, count, depth, kids) => {
+  const add = ({ name, path, count, kids, root }, depth) => {
     const on = !shownList && !$("q").value && folder === path;
-    const b = el("button", { title: path || name }, el("span", { textContent: name }), el("small", { textContent: count }));
+    const b = el("button", { title: path || name }, el("span", { textContent: name }), el("small", { textContent: root?.pending ? "未连接" : root?.error ? "读不到" : count }));
     b.style.setProperty("--d", depth); b.setAttribute("aria-pressed", on);
     if (kids.length) b.setAttribute("aria-expanded", opened.has(path));
     b.onclick = () => {
+      if (root?.pending) return connectPending();
       if (kids.length) { if (on && opened.has(path)) opened.delete(path); else opened.add(path); } // 点一下选中并展开，再点收起
       folder = path; $("q").value = ""; showHits(); box.querySelector("[aria-pressed=true]")?.focus();
     };
-    box.append(b);
-    if (kids.length && opened.has(path)) for (const k of kids) add(k.name, k.path, k.count, depth + 1, k.kids);
+    if (root) {
+      const x = el("button", { className: "del", textContent: "×", title: `从列表移除「${name}」，不会删除文件` }); x.setAttribute("aria-label", x.title);
+      x.onclick = () => removeRoot(root); box.append(el("div", { className: "root" }, b, x));
+    } else box.append(b);
+    if (kids.length && opened.has(path)) for (const k of kids) add(k, depth + 1);
   };
-  add("全部歌曲", "", lib.length, 0, []);
-  for (const k of tree) add(k.name, k.path, k.count, 0, k.kids);
+  add({ name: "全部歌曲", path: "", count: lib.length, kids: [] }, 0);
+  for (const k of tree) add(k, 0);
   box.scrollTop = top;
 }
 // 右边：歌曲。滚到哪加载到哪，封面也是看得见才读
@@ -454,7 +470,7 @@ function showHits(list, note) {
     pumpArt();
   }, { root: box, rootMargin: "300px" });
   box.append(end);
-  if (all.length) more(); else end.before(el("p", { className: "dim", textContent: "没有找到，换个词试试。" }));
+  if (all.length) more(); else end.before(el("p", { className: "dim", textContent: q ? "没有找到，换个词试试。" : "这里没有歌。" }));
 }
 let openPath = "";
 function markRow(r) {
@@ -502,7 +518,7 @@ for (const n of document.querySelectorAll(".volume")) { n.oninput = () => setVol
 setVolume(Math.min(1, Math.max(0, parseFloat(localStorage["stems:vol"] ?? "0.8") || 0)));
 
 function setLibOpen(on) {
-  $("browser").hidden = !on || !lib.length; $("toggleLib").hidden = !lib.length || !mix;
+  $("browser").hidden = !on || !roots.length; $("toggleLib").hidden = !roots.length || !mix;
   $("toggleLib").textContent = on ? "收起音乐库" : "打开音乐库";
 }
 $("toggleLib").onclick = () => setLibOpen($("browser").hidden);
@@ -513,7 +529,7 @@ async function openItem(x, chosen) {
   let f;
   openPath = x.path;
   markRows();
-  try { f = await x.getFile(); } catch (_) { return libMsg("这个文件读不到，可能被移动或删除了。点「换文件夹」重新读一次。"); }
+  try { f = await x.getFile(); } catch (_) { return libMsg("这个文件读不到，可能被移动或删除了。刷新网页重新读一次。"); }
   return openFile(f, { ...x, chosen });
 }
 // 列表里的「分析」：打开并马上开始拆
@@ -548,7 +564,7 @@ function loadPlaying(n) {
   if (busy) return;
   $("nowMsg").hidden = true;
   stop(); mix = stems = null; $("pick").hidden = $("tracks").hidden = $("dock").hidden = true; drop.hidden = false;
-  setSong({ t: n.title, a: n.artist, id: n.id, cover: n.cover });
+  setSong({ t: n.title, a: n.artist });
   if (lib.length) matchSong();
 }
 function spUi() { $("spOn").hidden = !Sp.connected(); $("spOff").hidden = Sp.connected(); }
@@ -572,11 +588,16 @@ addEventListener("hashchange", () => { if (!busy) location.reload(); });
 try { if (await Sp.finishLogin()) libMsg("已连接 Spotify。"); } catch (e) { showErr(e.message); $("spBox").open = true; }
 spUi();
 const given = decodeSong(location.hash);
-if (given?.t) setSong({ t: String(given.t), a: String(given.a || ""), p: given.p, id: Sp.trackId(given.u) });
+if (given?.t) setSong({ t: String(given.t), a: String(given.a || ""), p: given.p });
 await setupThreads();
-const dir = await Lib.kvGet("dir");
-if (dir) {
-  if ((await dir.queryPermission({ mode: "read" })) === "granted") useSource(dir);
-  else { pendingDir = dir; $("folder").textContent = `继续用「${dir.name}」`; libMsg("浏览器要你点一下，才能再次读取上次的音乐文件夹。弹窗里选「每次访问都允许」，以后就不用点了。"); }
+const old = await Lib.kvGet("dir"), dirs = (await Lib.kvGet("dirs")) || (old ? [old] : []); // dir 是只能选一个文件夹时存的
+if (dirs.length) {
+  await withScan(async () => {
+    for (const d of dirs) {
+      const r = newRoot(d.name, d);
+      if ((await d.queryPermission({ mode: "read" })) === "granted") await readRoot(r); else r.pending = true;
+    }
+  });
+  afterLoad();
 }
 follow(); setInterval(follow, 6000);

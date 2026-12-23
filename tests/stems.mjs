@@ -67,3 +67,10 @@ assert.ok(mt.title === "告白气球" && mt.artist === "周杰伦" && await same
 const tr = L.folderTree([{ path: "华语/A/1.mp3" }, { path: "华语/B/2.mp3" }, { path: "3.mp3" }, { path: "Disc 10/x.mp3" }, { path: "Disc 2/x.mp3" }]);
 assert.deepEqual(tr.map((x) => [x.name, x.count, x.kids.length]).sort(), [["Disc 10", 1, 0], ["Disc 2", 1, 0], ["华语", 2, 2]]);
 console.log("LIBRARY ok");
+
+/* 网页文件的版本号要和插件一致，否则浏览器会用到旧文件 */
+const { readFileSync } = await import("node:fs");
+const ver = readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8").match(/const VERSION = "([^"]+)"/)[1];
+const vs = readFileSync(new URL("../stems/index.html", import.meta.url), "utf8").match(/\?v=[\d.]+/g);
+assert.ok(vs.length === 5 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 的 ?v= 要改成 ${ver}`);
+console.log("PAGE VERSION ok");

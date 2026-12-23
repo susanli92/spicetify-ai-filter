@@ -156,14 +156,16 @@ async function* walk(dir, path = "") {
 export const dirOf = (path) => path.slice(0, path.lastIndexOf("/") + 1); // 带结尾的 /；最外层是空
 const COVER = /^(cover|folder|front|album|albumart.*)\.(jpe?g|png|webp)$/i;
 
-// source 是文件夹句柄，或者一组 { path, file, getFile }。读过且没改过的文件直接用上次的结果
-export async function scan(source, onStep) {
+// source 是文件夹句柄，或者一组 { path, file, getFile }；prefix 是「文件夹名/」，加在路径前面。读过且没改过的文件直接用上次的结果
+export async function scan(source, prefix, onStep) {
   const items = [], covers = new Map();
   for await (const x of Array.isArray(source) ? source : walk(source)) {
+    x.path = prefix + x.path;
     if (COVER.test(x.file)) covers.set(dirOf(x.path), x);
     else if (isAudio(x.file)) { items.push(x); if (items.length % 100 === 0) onStep(items.length, 0); }
   }
   const old = (await kvGet("tags2")) || {}, next = {};
+  for (const k in old) if (!k.startsWith(prefix)) next[k] = old[k]; // 别的文件夹的结果留着
   let done = 0, at = 0;
   const job = async () => {
     while (at < items.length) {
