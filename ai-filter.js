@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.14
+// VERSION: 0.9.15
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.14";
+  const VERSION = "0.9.15";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2217,6 +2217,14 @@
     prodInflight.set(uri, p);
     try { return await p; } finally { prodInflight.delete(uri); }
   }
+  // 「拆开听」网页（仓库 stems/ 目录）：只带歌名和分析文字过去，不带音频，也不带任何 Key
+  const STEMS_URL = "https://susanli92.github.io/spicetify-ai-filter/stems/";
+  function stemsLink(name, artist, analysis, uri) {
+    const bytes = new TextEncoder().encode(JSON.stringify({ t: name || "", a: artist || "", u: uri || "", p: String(analysis || "").slice(0, 12000) }));
+    let bin = "";
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return `${STEMS_URL}#s=${btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  }
   // 极简 Markdown 渲染（标题、粗体、列表、行内代码）
   function mdToHtml(md) {
     const lines = esc(md).split(/\r?\n/);
@@ -3057,6 +3065,8 @@
         ${prodState.uri === item?.uri && prodState.result ? `<div class="aif-md">${mdToHtml(prodState.result.text)}</div>
           <p class="aif-note">${prodState.result.heard ? "听了 30 秒试听片段" : "没有音频，按歌曲数据推测"} · ${esc(prodState.result.model)}
           <button class="aif-ghost" data-a="copyprod" style="padding:2px 10px;font-size:11px;margin-left:6px">复制</button></p>` : ""}
+        ${isTaggable(item?.uri) ? `<p class="aif-note" style="margin-top:10px">想单独听每种乐器？用你本地音乐里的同一首歌，在网页里拆成鼓、贝斯、人声、吉他、钢琴、其他。<br>
+          <a class="aif-ghost" data-a="stems" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;text-decoration:none" href="${esc(stemsLink(playingName, playingArtist, prodState.uri === item.uri ? prodState.result?.text : "", isTrackUri(item.uri) ? item.uri : (nowTag.uri === item.uri && nowTag.tags?.matched?.uri) || ""))}">拆开听每种乐器 ↗</a></p>` : ""}
       </div>
       <label class="aif-chk"><input type="checkbox" data-a="auto" ${settings.autoTagPlaying ? "checked" : ""}>听歌时自动打标签（播放超过 ${settings.autoTagAfterSec} 秒才分析，跳过的歌不算）</label>
       <label class="aif-chk"><input type="checkbox" data-a="onlysaved" ${settings.autoTagOnlySaved ? "checked" : ""}>只自动分析已收藏的歌（点赞过，或在你的歌单里）</label>
