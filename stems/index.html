@@ -21,10 +21,27 @@ button.main { background:var(--hot); color:#241a08; border-color:var(--hot); fon
 :focus-visible { outline:2px solid var(--hot); outline-offset:2px; }
 .song { display:flex; gap:16px; margin-top:22px; align-items:center; }
 .song img { display:block; border-radius:8px; background:var(--panel); } .song iframe { display:block; width:100%; height:152px; border:0; border-radius:12px; margin-bottom:4px; }
-#q { width:100%; margin-top:14px; }
-#hits { margin-top:10px; max-height:330px; overflow:auto; }
-#hits button { display:flex; width:100%; gap:12px; border:0; border-radius:6px; padding:7px 10px; text-align:left; align-items:baseline; }
-#hits button:hover { background:var(--bg); } #hits b { font-weight:500; } #hits b,#hits span { overflow:hidden; text-overflow:ellipsis; } #hits span:last-child { margin-left:auto; max-width:40%; }
+#browser { display:grid; grid-template-columns:250px minmax(0,1fr); gap:12px 20px; margin-top:14px; }
+#q { grid-column:1/-1; width:100%; }
+#dirs,#hits { height:min(520px,62vh); overflow:auto; overscroll-behavior:contain; }
+#dirs { border-right:1px solid var(--line); padding-right:12px; }
+#dirs button { display:flex; width:100%; gap:8px; border:0; border-radius:6px; padding:6px 10px; padding-left:calc(10px + var(--d,0) * 16px); text-align:left; font-size:14px; }
+#dirs button::before { content:""; flex:none; align-self:center; border:4px solid transparent; border-left:5px solid var(--dim); border-right:0; visibility:hidden; }
+#dirs button[aria-expanded]::before { visibility:visible; } #dirs button[aria-expanded=true]::before { transform:rotate(90deg); }
+#dirs span { overflow:hidden; text-overflow:ellipsis; } #dirs small { margin-left:auto; opacity:.65; font-variant-numeric:tabular-nums; }
+#dirs button:hover { background:var(--bg); }
+#hits .item { display:flex; align-items:center; gap:10px; padding-right:10px; border-radius:8px; }
+#hits .item:hover,#hits .item[aria-current=true] { background:var(--bg); }
+.ico { width:36px; height:36px; padding:0; border-radius:50%; flex:none; font-size:13px; line-height:1; font-variant-emoji:text; }
+#hits .open { display:grid; grid-template-columns:44px minmax(0,1fr); gap:0 12px; flex:1; min-width:0; min-height:56px; border:0; border-radius:8px; padding:6px 10px 6px 6px; text-align:left; align-items:center; }
+.art { flex:none; width:44px; height:44px; border-radius:5px; background:var(--bg) center/cover; display:grid; place-items:center; color:var(--dim); }
+.art:not(.on)::before { content:"♪"; }
+#hits b,#hits small,#mini b,#mini small { display:block; overflow:hidden; text-overflow:ellipsis; line-height:1.4; } #hits b,#mini b { font-weight:500; } #hits small,#mini small { color:var(--dim); font-size:13px; }
+#hits .item[aria-current=true] b { color:var(--hot); }
+#hits .item.playing .ico { background:var(--hot); border-color:var(--hot); color:#241a08; }
+#mini { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
+#mini .who { flex:1 1 130px; min-width:0; } #miniTime { font-variant-numeric:tabular-nums; } #miniSeek { flex:3 1 160px; min-width:0; }
+.vol { display:flex; align-items:center; gap:8px; } .vol input { width:90px; }
 code { background:var(--bg); padding:2px 6px; border-radius:5px; overflow-wrap:anywhere; }
 select,input[type=password],input[type=search],input[type=text] { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
 input[type=range] { accent-color:var(--hot); }
@@ -70,6 +87,7 @@ details { margin-top:18px; } #spBox { margin-top:30px; } summary { cursor:pointe
 a { color:var(--hot); }
 @media (max-width:760px) {
   main { padding:24px 16px; } body { padding-bottom:230px; }
+  #browser { grid-template-columns:minmax(0,1fr); } #dirs { height:auto; max-height:170px; border-right:0; border-bottom:1px solid var(--line); padding:0 0 8px; }
   .song { align-items:flex-start; } .song img { width:80px; height:80px; }
   .track .top { grid-template-columns:1fr; gap:10px; } .more { margin-left:0; } #dock .in { padding:10px 16px; }
 }
@@ -78,7 +96,7 @@ a { color:var(--hot); }
 <body>
 <main>
   <header><h1 id="title">把一首歌拆成一件件乐器来听</h1>
-  <p id="sub">选一首本地音乐，网页会在你自己的电脑上把它拆成鼓、贝斯、人声、吉他、钢琴和其他。文件不会上传。</p></header>
+  <p id="sub">选一首本地音乐，点「分析」，网页会在你自己的电脑上把它拆成鼓、贝斯、人声、吉他、钢琴和其他。文件不会上传。</p></header>
 
   <section class="song" id="song" hidden>
     <a id="coverLink" target="_blank" rel="noopener"><img id="cover" alt="专辑封面，点开在 Spotify 播放" width="152" height="152"></a>
@@ -87,10 +105,21 @@ a { color:var(--hot); }
   <p id="nowMsg" hidden></p>
 
   <section class="box" id="lib">
-    <div class="row"><b class="grow" id="libTitle">我的本地音乐</b><button id="folder" class="main">选择音乐文件夹</button></div>
+    <div class="row"><b class="grow" id="libTitle">我的本地音乐</b><button id="toggleLib" hidden></button><button id="folder" class="main">选择音乐文件夹</button></div>
     <p class="dim small" id="libMsg" aria-live="polite" style="margin:8px 0 0">选一次就会记住。之后可以直接搜，Spotify 里的歌也会自动对上文件。</p>
-    <input type="search" id="q" placeholder="搜歌名、歌手或文件夹" aria-label="搜本地音乐" hidden>
-    <div id="hits" hidden></div>
+    <div id="browser" hidden>
+      <input type="search" id="q" placeholder="搜全部歌曲：歌名、歌手或文件夹" aria-label="搜本地音乐">
+      <nav id="dirs" aria-label="文件夹"></nav>
+      <div id="hits"></div>
+    </div>
+    <div id="mini" hidden>
+      <span class="art" id="miniArt"></span>
+      <div class="who"><b id="miniTitle"></b><small id="miniArtist"></small></div>
+      <div class="row" style="gap:6px"><button id="prev" class="ico" aria-label="上一首" title="上一首">⏮</button><button id="miniPlay" class="ico main" aria-label="播放">▶</button><button id="next" class="ico" aria-label="下一首" title="下一首">⏭</button></div>
+      <span class="small" id="miniTime"></span><input type="range" id="miniSeek" min="0" max="1" step="0.001" value="0" aria-label="播放进度">
+      <label class="small vol">音量 <input type="range" class="volume" min="0" max="1" step="0.01" aria-label="音量"></label>
+      <button id="miniOpen">分析这首</button>
+    </div>
     <input type="file" id="folderFiles" webkitdirectory multiple hidden>
   </section>
 
@@ -125,6 +154,7 @@ a { color:var(--hot); }
 <div id="dock" hidden><div class="in">
   <button class="main" id="play">播放</button><span id="time"></span>
   <button id="all">听完整的</button><button id="unloop" disabled>取消循环</button>
+  <label class="small vol">音量 <input type="range" class="volume" min="0" max="1" step="0.01" aria-label="总音量"></label>
   <span class="row"><span class="dim small">频段</span><span class="seg" id="band"></span></span>
   <span class="row"><span class="dim small">位置</span><span class="seg" id="ms"></span></span>
 </div></div>

@@ -26,6 +26,8 @@ async function setupThreads() {
 }
 
 let song = null, notes = splitAnalysis(""), songName = ""; // 正在看的歌
+const audio = new Audio(); // 放原曲用
+let cur = null, queue = [], volume = 0.8;
 let ctx = null, mix = null, pick = [0, 0], busy = false;
 let worker = null, waiting = null;
 let stems = null, offset = 0, dur = 0; // 拆出来的 6 轨；offset 是它在原曲里的开始时间
@@ -43,17 +45,19 @@ $("other").onclick = () => $("file").click();
 async function openFile(f, item) {
   showErr("");
   // 歌已经定了、还没有音频时，手动拖进来的文件就当是这首歌，不管文件叫什么名字
-  item ||= { ...Lib.fromName(f.name), path: f.name, file: f.name, chosen: !mix };
+  item ||= { ...Lib.fromName(f.name), path: f.name, file: f.name, chosen: !mix, getFile: async () => f };
   try {
     ctx ||= new AudioContext({ sampleRate: SR });
     const b = await ctx.decodeAudioData(await f.arrayBuffer());
     const L = b.getChannelData(0), R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
     stop(); stems = null; $("tracks").hidden = $("dock").hidden = true;
     mix = { L, R, dur: L.length / SR, name: f.name.replace(/\.[^.]+$/, ""), peaks: peaks(L, R, 900) };
-  } catch (_) { showErr("这个文件打不开。请换成 mp3、flac、wav 或 m4a；从音乐 App 缓存里拿到的加密文件不能用。"); return; }
-  $("fname").textContent = f.name; drop.hidden = $("hits").hidden = true; $("pick").hidden = false; $("prog").hidden = true;
-  if (!song || Lib.score(item, song.t, song.a) < 0.4 && !item.chosen) setSong({ t: item.title, a: item.artist }); // 换成了别的歌
+  } catch (_) { showErr("这个文件打不开。请换成 mp3、flac、wav 或 m4a；从音乐 App 缓存里拿到的加密文件不能用。"); return false; }
+  $("fname").textContent = f.name; drop.hidden = true; setLibOpen(false); $("pick").hidden = false; $("prog").hidden = true;
+  if (!song || Lib.score(item, song.t, song.a) < 0.4 && !item.chosen) setSong({ t: item.title, a: item.artist, item }); // 换成了别的歌
+  else if (!song.item) { song.item = item; localCover(song, songNo); }
   setLen();
+  return true;
 }
 function setLen() {
   const want = +$("len").value;
@@ -148,7 +152,7 @@ function buildTracks() {
       el("div", { className: "more" }, el("div", { className: "row" }, best, s.aiBtn, s.msg), s.list));
     box.append(s.row); renderSounds(id);
   });
-  gains(); draw();
+  gains(); draw(); $("pick").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 function renderSounds(id) {
   const s = stems[id], ul = s.list; ul.replaceChildren();
@@ -198,8 +202,8 @@ function buildChain() {
   input.connect(hp).connect(hp2).connect(lp).connect(lp2).connect(sp);
   sp.connect(g.LL, 0).connect(mg, 0, 0); sp.connect(g.LR, 0).connect(mg, 0, 1);
   sp.connect(g.RL, 1).connect(mg, 0, 0); sp.connect(g.RR, 1).connect(mg, 0, 1);
-  mg.connect(ctx.destination);
-  chain = { input, hp: [hp, hp2], lp: [lp, lp2], g, stem: {} };
+  const out = G(volume * volume); mg.connect(out).connect(ctx.destination);
+  chain = { input, out, hp: [hp, hp2], lp: [lp, lp2], g, stem: {} };
   for (const s of STEMS) { chain.stem[s] = G(1); chain.stem[s].connect(input); }
 }
 function tools() {
@@ -228,7 +232,7 @@ const now = () => {
 function killSources() { for (const n of sources) { n.onended = null; try { n.stop(); } catch (_) {} n.disconnect(); } sources = []; }
 function play() {
   if (!stems) return;
-  ctx.resume(); if (!chain) { buildChain(); tools(); }
+  audio.pause(); ctx.resume(); if (!chain) { buildChain(); tools(); }
   gains(); killSources();
   if (pos >= dur - 0.05 || (loop && (pos < loop[0] || pos >= loop[1]))) pos = loop ? loop[0] : 0;
   t0 = ctx.currentTime + 0.03;
@@ -299,7 +303,8 @@ $("play").onclick = () => (playing ? (stop(), draw()) : play());
 $("all").onclick = () => { for (const s of STEMS) stems[s].mute = false; setSolo(null); };
 $("unloop").onclick = () => { const p = now(); setLoop(null); seek(p); };
 addEventListener("keydown", (e) => {
-  if (!stems || e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range")) return;
+  if (!stems) { if (e.code === "Space" && cur && e.target.tagName !== "BUTTON") { e.preventDefault(); toggleSong(cur); } return; }
   if (e.code === "Space") { e.preventDefault(); $("play").click(); }
   else if (e.key >= "1" && e.key <= "6") { const id = SHOW[e.key - 1][0]; setSolo(solo === id ? null : id, true); }
   else if (e.key === "0") $("all").click();
@@ -311,7 +316,7 @@ async function setSong(o) {
   const no = ++songNo;
   song = o; songName = `${o.t}${o.a ? ` - ${o.a}` : ""}`; notes = splitAnalysis(o.p);
   document.title = `拆开听：${o.t}`; $("title").textContent = songName;
-  $("sub").textContent = "音频用的是你电脑里的文件，只在本机处理，不会上传。封面和播放器来自 Spotify。";
+  $("sub").textContent = "音频用的是你电脑里的文件，只在本机处理，不会上传。";
   $("song").hidden = true;
   if (!o.id && Sp.connected()) {
     try {
@@ -329,20 +334,35 @@ async function setSong(o) {
   }
   box.append(el("a", { href: url, target: "_blank", rel: "noopener", className: "small", textContent: o.id ? "在 Spotify 打开" : "在 Spotify 搜这首歌" }));
   if (o.id && !o.cover) o.cover = await Sp.coverOf(o.id);
-  if (no === songNo && o.id && /^https:/.test(o.cover)) { $("coverLink").href = url; $("cover").src = o.cover; $("coverLink").hidden = false; }
+  if (no !== songNo) return;
+  $("coverLink").href = url;
+  if (o.id && /^https:/.test(o.cover)) { $("cover").src = o.cover; $("coverLink").hidden = false; } else localCover(o, no);
+}
+// Spotify 上没找到封面时，用文件自带的
+let coverUrl = "";
+async function localCover(o, no) {
+  if (!o.item?.getFile || (o.id && o.cover)) return;
+  const b = await Lib.coverBlob(o.item);
+  if (!b || no !== songNo || (o.id && o.cover)) return;
+  URL.revokeObjectURL(coverUrl); coverUrl = URL.createObjectURL(b);
+  $("cover").src = coverUrl; $("coverLink").hidden = false;
 }
 
 /* ---------- 本地音乐库 ---------- */
-let lib = [], limit = 60, pendingDir = null;
+let lib = [], pendingDir = null;
 function libMsg(t) { $("libMsg").textContent = t; }
 async function useSource(src) {
   $("folder").disabled = true; libMsg("正在找歌…");
   try {
     lib = await Lib.scan(src, (n, d) => libMsg(d ? `正在读歌名：${d} / ${n}` : `找到 ${n} 首…`));
-    $("q").hidden = !lib.length; $("folder").textContent = "换文件夹"; $("folder").className = "";
+    tree = Lib.folderTree(lib); folder = ""; opened.clear(); $("q").value = "";
+    for (const u of thumbs.values()) if (u) URL.revokeObjectURL(u);
+    thumbs.clear();
+    $("folder").textContent = "换文件夹"; $("folder").className = "";
     $("libTitle").textContent = `我的本地音乐（${lib.length} 首）`;
-    libMsg(lib.length ? "点一首就打开。" : "这个文件夹里没找到音频文件，换一个试试。");
-    if (song && !mix) matchSong(); else if (!mix) showHits();
+    if (!lib.length) { setLibOpen(false); libMsg("这个文件夹里没找到音频文件，换一个试试。"); }
+    else if (song && !mix) matchSong();
+    else { showHits(); if (mix) setLibOpen(false); }
   } catch (e) { libMsg(`读不了这个文件夹：${e.message}`); }
   finally { $("folder").disabled = false; }
 }
@@ -359,30 +379,154 @@ $("folder").onclick = async () => {
   catch (e) { if (e.name !== "AbortError") libMsg(`打不开文件夹：${e.message}`); return; }
   await Lib.kvSet("dir", d); useSource(d);
 };
-$("folderFiles").onchange = (e) => useSource([...e.target.files].filter((f) => Lib.isAudio(f.name)).map((f) => ({ path: f.webkitRelativePath, file: f.name, getFile: async () => f })));
-function showHits(list, note) {
-  const box = $("hits"), all = list || Lib.search(lib, $("q").value); box.replaceChildren(); box.hidden = !lib.length;
-  if (note) libMsg(note);
-  for (const x of all.slice(0, limit)) {
-    const b = el("button", { title: x.path }, el("b", { textContent: x.title }), el("span", { className: "dim small", textContent: x.artist }), el("span", { className: "dim small", textContent: x.path.split("/").slice(0, -1).join("/") }));
-    b.onclick = () => openItem(x, !!list); box.append(b);
-  }
-  if (all.length > limit) { const m = el("button", { className: "dim", textContent: `还有 ${all.length - limit} 首，再显示一些` }); m.onclick = () => { limit += 200; showHits(list); }; box.append(m); }
-  if (!all.length) box.append(el("p", { className: "dim", textContent: "没有找到，换个词试试。" }));
+$("folderFiles").onchange = (e) => useSource([...e.target.files].map((f) => ({ path: f.webkitRelativePath, file: f.name, getFile: async () => f })));
+// 左边：文件夹
+let tree = [], folder = "", shownList = null; // folder 为空是全部；shownList 是「不确定是哪一个」的候选
+const opened = new Set();
+function renderDirs() {
+  const box = $("dirs"), top = box.scrollTop; box.replaceChildren();
+  const add = (name, path, count, depth, kids) => {
+    const on = !shownList && !$("q").value && folder === path;
+    const b = el("button", { title: path || name }, el("span", { textContent: name }), el("small", { textContent: count }));
+    b.style.setProperty("--d", depth); b.setAttribute("aria-pressed", on);
+    if (kids.length) b.setAttribute("aria-expanded", opened.has(path));
+    b.onclick = () => {
+      if (kids.length) { if (on && opened.has(path)) opened.delete(path); else opened.add(path); } // 点一下选中并展开，再点收起
+      folder = path; $("q").value = ""; showHits(); box.querySelector("[aria-pressed=true]")?.focus();
+    };
+    box.append(b);
+    if (kids.length && opened.has(path)) for (const k of kids) add(k.name, k.path, k.count, depth + 1, k.kids);
+  };
+  add("全部歌曲", "", lib.length, 0, []);
+  for (const k of tree) add(k.name, k.path, k.count, 0, k.kids);
+  box.scrollTop = top;
 }
-$("q").oninput = () => { limit = 60; showHits(); libMsg("点一首就打开。"); };
-$("q").onfocus = () => { if ($("hits").hidden) showHits(); };
+// 右边：歌曲。滚到哪加载到哪，封面也是看得见才读
+const thumbs = new Map(), artQueue = [];
+let artBusy = 0, seen = null;
+async function pumpArt() {
+  while (artBusy < 4 && artQueue.length) {
+    const [x, box] = artQueue.pop(); // 最后滚到的先读
+    if (!box.isConnected) continue;
+    artBusy++;
+    (async () => {
+      let url = "";
+      try {
+        const blob = await Lib.coverBlob(x);
+        if (blob) {
+          const bmp = await createImageBitmap(blob, { resizeWidth: 96, resizeQuality: "medium" }), c = new OffscreenCanvas(96, 96), s = Math.min(bmp.width, bmp.height);
+          c.getContext("2d").drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 96, 96); bmp.close();
+          url = URL.createObjectURL(await c.convertToBlob({ type: "image/jpeg", quality: 0.85 }));
+        }
+      } catch (_) {} // 图片坏了就显示音符
+      thumbs.set(x.path, url); paintArt(box, url);
+    })().finally(() => { artBusy--; pumpArt(); });
+  }
+}
+function paintArt(box, url) { if (url) { box.style.backgroundImage = `url(${url})`; box.classList.add("on"); } }
+function showHits(list, note) {
+  shownList = list || null;
+  const box = $("hits"), q = $("q").value.trim();
+  let all = list || (q ? Lib.search(lib, q) : folder ? lib.filter((x) => x.path.startsWith(folder)) : lib);
+  if (!list && !q && folder) all = all.sort((a, b) => a.path.localeCompare(b.path, "zh", { numeric: true })); // 文件夹里按文件名排，专辑曲序不乱
+  libMsg(note || (q ? `找到 ${all.length} 首` : folder ? `${folder.slice(0, -1)}，${all.length} 首` : "点歌名或播放键直接听，点「分析」拆成各种乐器。"));
+  setLibOpen(true); renderDirs();
+  box.replaceChildren(); box.scrollTop = 0; seen?.disconnect();
+  let n = 0;
+  const end = el("div", {}); end.style.height = "1px";
+  const more = () => {
+    for (const x of all.slice(n, n + 80)) {
+      const art = el("span", { className: "art" }); art.song = x;
+      const open = el("button", { className: "open", title: x.path }, art, el("span", {}, el("b", { textContent: x.title }), el("small", { textContent: x.artist || "未知歌手" })));
+      const pl = el("button", { className: "ico" }); pl.onclick = open.onclick = () => { queue = all; toggleSong(x); };
+      const an = el("button", { className: "small", textContent: "分析", title: "拆成鼓、人声、吉他、钢琴、其他、贝斯" }); an.onclick = () => analyze(x, !!list);
+      const row = el("div", { className: "item" }, open, pl, an); row.song = x;
+      markRow(row); end.before(row);
+      if (thumbs.has(x.path)) paintArt(art, thumbs.get(x.path)); else seen.observe(art);
+    }
+    n += 80;
+    seen.unobserve(end); if (n < all.length) seen.observe(end);
+  };
+  seen = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) {
+      if (e.target === end) more(); else { seen.unobserve(e.target); artQueue.push([e.target.song, e.target]); }
+    }
+    pumpArt();
+  }, { root: box, rootMargin: "300px" });
+  box.append(end);
+  if (all.length) more(); else end.before(el("p", { className: "dim", textContent: "没有找到，换个词试试。" }));
+}
+let openPath = "";
+function markRow(r) {
+  const on = r.song === cur && !audio.paused;
+  r.setAttribute("aria-current", r.song.path === openPath); r.classList.toggle("playing", r.song === cur);
+  const b = r.querySelector(".ico"); b.textContent = on ? "❚❚" : "▶"; b.setAttribute("aria-label", `${on ? "暂停" : "播放"}：${r.song.title}`);
+}
+function markRows() { for (const r of $("hits").querySelectorAll(".item")) markRow(r); }
+
+/* ---------- 直接播放原曲（不用拆） ---------- */
+async function toggleSong(x) {
+  if (x === cur && audio.src) { if (audio.paused) startAudio(); else audio.pause(); return; }
+  cur = x; markRows();
+  $("mini").hidden = false; $("miniTitle").textContent = x.title; $("miniArtist").textContent = x.artist || "未知歌手";
+  $("miniArt").className = "art"; $("miniArt").style.backgroundImage = "";
+  let f;
+  try { f = await x.getFile(); } catch (_) { return libMsg("这个文件读不到，可能被移动或删除了。"); }
+  if (cur !== x) return; // 又点了别的
+  URL.revokeObjectURL(audio.src); audio.src = URL.createObjectURL(f); startAudio();
+  if (!thumbs.has(x.path)) artQueue.push([x, $("miniArt")]), pumpArt(); else paintArt($("miniArt"), thumbs.get(x.path));
+}
+function startAudio() { if (playing) { stop(); draw(); } audio.play().catch(() => {}); } // 不和拆开的各轨一起响
+function skip(d) { const i = queue.indexOf(cur); if (queue[i + d]) toggleSong(queue[i + d]); }
+audio.onplay = audio.onpause = () => { markRows(); $("miniPlay").textContent = audio.paused ? "▶" : "❚❚"; $("miniPlay").setAttribute("aria-label", audio.paused ? "播放" : "暂停"); };
+audio.onended = () => skip(1);
+audio.onerror = () => { if (cur) libMsg(`浏览器放不了《${cur.title}》，可能是不支持的格式或加密文件。`); };
+audio.ontimeupdate = audio.onloadedmetadata = () => {
+  const d = audio.duration || 0; $("miniTime").textContent = `${fmt(audio.currentTime)} / ${fmt(d)}`;
+  if (!seeking) $("miniSeek").value = d ? audio.currentTime / d : 0;
+};
+let seeking = false;
+$("miniSeek").oninput = () => { seeking = true; };
+$("miniSeek").onchange = () => { seeking = false; if (audio.duration) audio.currentTime = $("miniSeek").value * audio.duration; };
+$("miniPlay").onclick = () => cur && toggleSong(cur);
+$("prev").onclick = () => { if (audio.currentTime > 3) audio.currentTime = 0; else skip(-1); };
+$("next").onclick = () => skip(1);
+$("miniOpen").onclick = () => cur && analyze(cur);
+// 一个音量管原曲和拆开的各轨
+function setVolume(v) {
+  volume = v; audio.volume = v * v; // 平方更接近耳朵感觉到的大小
+  if (chain) chain.out.gain.setTargetAtTime(v * v, ctx.currentTime, 0.015);
+  for (const n of document.querySelectorAll(".volume")) n.value = v;
+}
+for (const n of document.querySelectorAll(".volume")) { n.oninput = () => setVolume(+n.value); n.onchange = () => { localStorage["stems:vol"] = volume; }; }
+setVolume(Math.min(1, Math.max(0, parseFloat(localStorage["stems:vol"] ?? "0.8") || 0)));
+
+function setLibOpen(on) {
+  $("browser").hidden = !on || !lib.length; $("toggleLib").hidden = !lib.length || !mix;
+  $("toggleLib").textContent = on ? "收起音乐库" : "打开音乐库";
+}
+$("toggleLib").onclick = () => setLibOpen($("browser").hidden);
+$("q").oninput = () => showHits();
 // chosen：从「不确定是哪一个」里挑的，就算歌名写法不同也算这首歌
 async function openItem(x, chosen) {
-  if (busy) return;
+  if (busy) return false;
   let f;
+  openPath = x.path;
+  markRows();
   try { f = await x.getFile(); } catch (_) { return libMsg("这个文件读不到，可能被移动或删除了。点「换文件夹」重新读一次。"); }
-  openFile(f, { ...x, chosen });
+  return openFile(f, { ...x, chosen });
+}
+// 列表里的「分析」：打开并马上开始拆
+async function analyze(x, chosen) {
+  if (busy) return libMsg("上一首还在拆，拆完再点。");
+  if (!(await openItem(x, chosen))) return;
+  audio.pause(); $("pick").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("go").click();
 }
 function matchSong() {
   const m = Lib.findMatches(lib, song.t, song.a);
   if (m[0]?.s >= 0.8) { libMsg(`已自动找到：${m[0].item.path}`); openItem(m[0].item, true); }
-  else if (m.length) showHits(m.map((x) => x.item), `不确定《${song.t}》是哪一个文件，点一下选对的：`);
+  else if (m.length) showHits(m.map((x) => x.item), `不确定《${song.t}》是哪一个文件，在对的那首点「分析」：`);
   else showHits(null, `本地音乐里没找到《${song.t}》，可以自己搜。`);
 }
 

@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.15
+## 当前版本：v0.9.16
 
 ## 文件
 
@@ -70,10 +70,10 @@
 地址：https://susanli92.github.io/spicetify-ai-filter/stems/ （GitHub Pages，main 分支根目录）。纯静态，没有构建步骤。**仓库改成私有后，免费账号的 Pages 会停掉，网页就打不开。**
 
 - **音频只用用户自己的本地文件**（用户硬盘里约 2000 首）。Spotify 开发者政策禁止把它的音频（包括 30 秒试听）送进机器学习模型，不要改成拿试听来拆。
-- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 和 FLAC 标签、匹配歌名；`spotify.js` 登录（PKCE）、搜歌、正在播放、封面；`worker.js` 跑模型；`ai.js` 让 AI 听某一轨；`app.js` 界面；`sw.js` 补多线程响应头。
+- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 / FLAC / M4A 标签和封面、匹配歌名；`spotify.js` 登录（PKCE）、搜歌、正在播放、封面；`worker.js` 跑模型；`ai.js` 让 AI 听某一轨；`app.js` 界面；`sw.js` 补多线程响应头。
 - **模型**：HT-Demucs 6s（鼓、贝斯、其他、人声、吉他、钢琴），第一次从 Hugging Face 下载 285 MB，存在 Cache API。有 WebGPU 用显卡，否则用处理器多线程。只能用 `kramp/htdemucs-6s-webgpu-onnx`：`StemSplitio` 原版在 onnxruntime-web 里建不起来（`ConstantOfShape` 没有实现，实测）。Lead / Pad / FX 模型分不开，都在「其他」里，所以加了频段、中间/两侧，以及 AI 说明里可点的时间点。
-- **本地音乐库**：`showDirectoryPicker` 选一次，句柄存 IndexedDB；歌名和歌手都对上（0.8 分以上）才自动打开，否则列出候选让用户挑。
-- **连接 Spotify**：用户自己在开发者后台建应用，填 Client ID（需要 Premium）。没连接时，从插件打开的歌仍有封面和播放器；从本地列表点开的歌只有「在 Spotify 搜这首歌」链接。
+- **本地音乐库**（v0.9.16 改成两栏，用户 2026-12-24 要求）：左边文件夹树，右边歌曲（封面、歌名、歌手、播放键、「分析」键）。点「分析」才拆，而且马上开始拆；点歌名或播放键只是播放。不拆也能直接播放原曲（`<audio>`），有音量、进度、上一首/下一首；音量同时管拆开的各轨。封面滚到才读，先看文件自带的（MP3 / FLAC / M4A），再看文件夹里的 cover.jpg，缩成 96px 只放内存；歌名歌手缓存在 IndexedDB `tags2`。`showDirectoryPicker` 选一次，句柄存 IndexedDB；歌名和歌手都对上（0.8 分以上）才自动打开，否则列出候选让用户挑。
+- **连接 Spotify**：用户自己在开发者后台建应用，填 Client ID（需要 Premium）。没连接时，从插件打开的歌仍有封面和播放器；从本地列表点开的歌显示文件自带的封面，和「在 Spotify 搜这首歌」链接。
 - **响应头的坑**：`sw.js` 加的 COEP 会让 Spotify 嵌入播放器拿不到登录状态，所以只在没有 WebGPU 时才安装。
 - 测试：`tests/stems.mjs`（计算、匹配、标签）。界面和真实模型是临时用 Playwright 测的，没有放进仓库。Playwright 的 `route.fulfill` 发不了 285 MB 的模型，会让浏览器崩掉，要用本地 http 服务器提供。
 
