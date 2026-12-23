@@ -80,6 +80,7 @@ kbd { font:11px/1 inherit; color:var(--dim); border:1px solid var(--line); borde
 #secNow { margin:-4px 0 12px; } #secNow:empty { display:none; }
 .group .desc { margin:0 0 8px calc(54px + var(--d) * 26px); } .desc li { max-width:76ch; padding:3px 0; } .desc b,.rest b { color:var(--c); font-weight:600; }
 .at { border-radius:99px; padding:0 9px; font-size:12.5px; line-height:1.6; color:var(--c); font-variant-numeric:tabular-nums; font-variant-emoji:text; } .at.on { background:var(--c); color:#1a1713; }
+.find { font-size:12.5px; white-space:nowrap; color:var(--dim); margin-left:4px; } .find:hover { color:var(--ink); }
 #aiBox.need > summary { color:var(--hot); font-weight:600; font-size:16px; } #aiBox.need > .box { border:1px solid var(--hot); } #aiRow { margin-top:12px; } #noSolo { margin:0 0 12px; }
 .rest li { display:grid; grid-template-columns:40px minmax(0,72ch); gap:14px; align-items:start; padding:8px 0; } .rest li small { display:block; color:var(--dim); }
 #dock { position:fixed; inset:auto 0 0; background:#110f0dF5; border-top:1px solid var(--line); }
@@ -167,7 +168,7 @@ a { color:var(--hot); }
   <span class="row"><span class="dim small">位置</span><span class="seg" id="ms"></span></span>
 </div></div>
 <!-- 带版本号，更新后浏览器不会新旧文件混用；改版本时一起改 -->
-<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.19", "./library.js": "./library.js?v=0.9.19", "./spotify.js": "./spotify.js?v=0.9.19", "./ai.js": "./ai.js?v=0.9.19" } }</script>
-<script type="module" src="app.js?v=0.9.19"></script>
+<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.20", "./library.js": "./library.js?v=0.9.20", "./spotify.js": "./spotify.js?v=0.9.20", "./ai.js": "./ai.js?v=0.9.20" } }</script>
+<script type="module" src="app.js?v=0.9.20"></script>
 </body>
 </html>

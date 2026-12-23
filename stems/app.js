@@ -1,4 +1,4 @@
-import { SR, STEMS, chunkCount, makeChunk, addChunk, rms, loudestWindow, peaks, encodeWav, decodeSong, splitAnalysis, placeSound, parseSections, snapSections } from "./dsp.js";
+import { SR, STEMS, chunkCount, makeChunk, addChunk, rms, loudestWindow, peaks, encodeWav, decodeSong, splitAnalysis, placeSound, parseSections, snapSections, sampleQuery } from "./dsp.js";
 import * as Lib from "./library.js";
 import * as Sp from "./spotify.js";
 import { PROVIDERS, describeSong } from "./ai.js";
@@ -235,9 +235,9 @@ function renderSounds() {
     }
     const b = playBtn(x.name, () => playItem(x, n.id)); icons.push([b, x]);
     if (own) {
-      if (x.end) { b.className = "at"; b.title = "循环播放这几秒"; b.dataset.time = fmt(offset + x.start); n.desc.append(el("li", {}, ...text, " ", b)); }
-      else { icons.pop(); n.desc.append(el("li", {}, ...text)); }
-    } else box(at.group).append(el("li", {}, b, el("div", {}, ...text,
+      if (x.end) { b.className = "at"; b.title = "循环播放这几秒"; b.dataset.time = fmt(offset + x.start); n.desc.append(el("li", {}, ...text, " ", b, ...findSamples(x.name))); }
+      else { icons.pop(); n.desc.append(el("li", {}, ...text, ...findSamples(x.name))); }
+    } else box(at.group).append(el("li", {}, b, el("div", {}, ...text, ...findSamples(x.name),
       el("small", { textContent: `${x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}，` : ""}没有单独拆出来，放的是「${n.name}」${x.end ? "里的这几秒" : "整轨"}，会听到别的声音` }))));
   }
   // 几乎没声音、也没有说明的轨收起来
@@ -246,6 +246,12 @@ function renderSounds() {
   const none = [...GROUPS.filter((g) => !g[3].length && $(`g-${g[0]}`).hidden).map((g) => g[1]), ...gone.filter((n) => !gone.includes(stems[n.parent])).map((n) => n.name)];
   $("noSolo").hidden = !none.length || !desc; $("noSolo").textContent = `这首歌里没有明显的：${none.join("、")}。`;
   marks();
+}
+
+// Splice 没有让网页直接用的接口（官方 MCP 不允许跨站请求），所以带着英文名打开它的搜索页，在那边试听
+function findSamples(name) {
+  const q = sampleQuery(name);
+  return q ? [" ", el("a", { className: "find", target: "splice", rel: "noopener", textContent: "Splice 找类似 ↗", title: `在 Splice 搜 ${q}`, href: `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}` })] : [];
 }
 
 /* ---------- AI 听整首，写说明 ---------- */
