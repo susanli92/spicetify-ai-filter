@@ -105,8 +105,9 @@ export function splitAnalysis(md) {
     const li = raw.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (/结构/.test(cat) || !li || !cat || /没听到/.test(li[1])) continue;
     let text = li[1].replace(/\*\*/g, "").trim();
-    const at = text.match(/\s*[[【(（]\s*(\d+):(\d\d)\s*[-–—~到至]+\s*(\d+):(\d\d)\s*[\]】)）][。.]?\s*$/); // 末尾的时间点，插件的分析没有
-    const time = at ? { start: at[1] * 60 + +at[2], end: at[3] * 60 + +at[4] } : {};
+    const at = text.match(/\s*[[【(（]\s*((?:\d+:\d\d\s*[-–—~到至]+\s*\d+:\d\d[\s,，、;；]*)+)[\]】)）][。.]?\s*$/); // 末尾的时间点，可能有好几段，第一段最清楚。插件的分析没有
+    const spans = at && [...at[1].matchAll(/(\d+):(\d\d)\D+(\d+):(\d\d)/g)].map((m) => [m[1] * 60 + +m[2], m[3] * 60 + +m[4]]);
+    const time = at ? { start: spans[0][0], end: spans[0][1], spans } : {};
     if (at) text = text.slice(0, at.index).trim();
     const name = (li[1].match(/\*\*(.+?)\*\*/) || [, text.split(/[：:]/)[0]])[1];
     let stem = "other";

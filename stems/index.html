@@ -9,8 +9,8 @@
 :root { --bg:#191714; --panel:#221f1b; --line:#38332c; --ink:#f3ede3; --dim:#a89f91; --hot:#f2b35a; color-scheme:dark; }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
-body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 "PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif; padding-bottom:150px; }
-main { max-width:1080px; margin:0 auto; padding:36px 24px; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 "PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif; padding-bottom:210px; }
+main { max-width:1360px; margin:0 auto; padding:36px 24px; }
 h1 { font-size:26px; line-height:1.3; margin:0; font-weight:650; text-wrap:balance; }
 header p { margin:6px 0 0; color:var(--dim); max-width:62ch; }
 button,select,input { font:inherit; color:inherit; }
@@ -62,39 +62,41 @@ canvas { display:block; width:100%; cursor:pointer; touch-action:none; }
 .bar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:10px; }
 .bar i { display:block; height:100%; width:0; background:var(--hot); }
 #result { margin-top:22px; }
-.group { border-top:1px solid var(--line); padding:14px 0 16px; }
-.group h2 { font-size:18px; line-height:1.4; margin:0 0 4px; color:var(--c); font-weight:650; }
-.track { display:grid; grid-template-columns:40px calc(196px - var(--d) * 26px) minmax(0,1fr) auto; gap:14px; align-items:center; padding:6px 0 6px calc(var(--d) * 26px); }
-.track canvas { height:calc(54px - var(--d) * 8px); }
+#resTop { margin-bottom:10px; min-height:34px; } .seg2 { display:inline-flex; gap:4px; }
+/* 轨和底部时间线共用的三栏：左右两栏宽度固定，中间的时间轴才对得齐 */
+.r { display:grid; grid-template-columns:236px minmax(0,1fr) 148px; column-gap:14px; align-items:center; }
+#tracks { position:relative; }
+.playhead { position:absolute; top:0; bottom:0; left:250px; right:162px; pointer-events:none; z-index:2; } .playhead i { position:absolute; top:0; bottom:0; left:0; width:2px; margin-left:-1px; background:#f3ede3; }
+#tracks .playhead i { opacity:.55; }
+.group { border-top:1px solid var(--line); padding:4px 0 10px; } .group.shut { padding-bottom:4px; } .group.shut > :not(.head) { display:none; }
+.head { min-height:46px; } .head canvas { height:34px; display:none; } .shut .head canvas { display:block; } .shut .head .tip,.group:not(.shut) .head .ctl { display:none; } .tip { font-size:12.5px; line-height:1.4; color:var(--dim); margin:0; }
+.gh { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:center; width:100%; border:0; padding:4px 0; text-align:left; } .gh:hover { background:var(--panel); }
+.gh::before { content:""; grid-row:1; border:5px solid transparent; border-left:7px solid var(--c); border-right:0; justify-self:start; margin-left:4px; } .gh[aria-expanded=true]::before { transform:rotate(90deg); }
+.gh b { font-size:17px; line-height:1.4; color:var(--c); font-weight:650; } .gh small { display:none; grid-column:2; color:var(--dim); font-size:12.5px; line-height:1.35; overflow:hidden; text-overflow:ellipsis; } .shut .gh small { display:block; }
+.track { padding:5px 0; } .track canvas { height:calc(48px - var(--d) * 6px); }
+.who { display:flex; gap:10px; align-items:center; min-width:0; padding-left:calc(var(--d,0) * 16px); }
 .track.off canvas,.track.off .name { opacity:.35; } .track.quiet .name { opacity:.55; }
-.pl { width:40px; height:40px; font-size:14px; border-color:var(--c); color:var(--c); } .pl:hover { background:color-mix(in srgb,var(--c) 18%,transparent); } .pl.on { background:var(--c); color:#1a1713; }
-.name b { font-weight:600; } .name small { display:block; color:var(--dim); font-size:12.5px; line-height:1.35; }
+.pl { width:36px; height:36px; font-size:13px; border-color:var(--c); color:var(--c); } .pl:hover { background:color-mix(in srgb,var(--c) 18%,transparent); } .pl.on { background:var(--c); color:#1a1713; }
+.name { min-width:0; line-height:1.4; } .name b { font-weight:600; } .name small { display:block; color:var(--dim); font-size:12.5px; line-height:1.35; }
 kbd { font:11px/1 inherit; color:var(--dim); border:1px solid var(--line); border-radius:4px; padding:2px 5px; margin-left:8px; }
-.ctl { display:flex; gap:6px; align-items:center; } .ctl button { padding:4px 9px; font-size:13px; } button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
-.mid { position:relative; display:flex; width:96px; margin-right:4px; } .mid input { width:100%; margin:0; position:relative; } .mid::before { content:""; position:absolute; left:50%; top:-3px; bottom:-3px; width:2px; margin-left:-1px; background:var(--dim); opacity:.6; }
-.group ul { list-style:none; margin:0; padding:0; }
-.sections { display:flex; gap:2px; width:100%; margin-top:12px; } #dock .sections { margin:0; } .sections > * { flex:1 1 0; min-width:0; }
-.sections button { border:0; border-radius:5px; padding:4px 6px; text-align:left; overflow:hidden; line-height:1.3; background:color-mix(in srgb,var(--c) 26%,var(--panel)); }
-.sections b,.sections small { display:block; overflow:hidden; text-overflow:ellipsis; font-size:12.5px; font-weight:600; } .sections small { font-size:11.5px; font-weight:400; opacity:.75; }
-.sections button:hover { background:color-mix(in srgb,var(--c) 42%,var(--panel)); } .sections button[aria-current=true] { background:var(--c); color:#1a1713; }
-#secNow { margin:-4px 0 12px; } #secNow:empty { display:none; }
-.group .desc { margin:0 0 8px calc(54px + var(--d) * 26px); } .desc li { max-width:76ch; padding:3px 0; } .desc b,.rest b { color:var(--c); font-weight:600; }
-.at { border-radius:99px; padding:0 9px; font-size:12.5px; line-height:1.6; color:var(--c); font-variant-numeric:tabular-nums; font-variant-emoji:text; } .at.on { background:var(--c); color:#1a1713; }
-.find { font-size:12.5px; white-space:nowrap; color:var(--dim); margin-left:4px; } .find:hover { color:var(--ink); }
-#aiBox.need > summary { color:var(--hot); font-weight:600; font-size:16px; } #aiBox.need > .box { border:1px solid var(--hot); } #aiRow { margin-top:12px; } #noSolo { margin:0 0 12px; }
-.rest li { display:grid; grid-template-columns:40px minmax(0,72ch); gap:14px; align-items:start; padding:8px 0; } .rest li small { display:block; color:var(--dim); }
-#dock { position:fixed; inset:auto 0 0; background:#110f0dF5; border-top:1px solid var(--line); }
-#dock .in { max-width:1080px; margin:0 auto; padding:12px 24px; display:flex; flex-wrap:wrap; gap:10px 22px; align-items:center; }
-#play { min-width:92px; } #time { font-variant-numeric:tabular-nums; min-width:104px; }
-.seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
-.seg button { border:0; border-radius:0; padding:5px 11px; font-size:14px; }
-.seg button:focus-visible { outline-offset:-2px; }
-details { margin-top:18px; } #spBox { margin-top:30px; } summary { cursor:pointer; color:var(--dim); } details .box { margin-top:12px; }
-a { color:var(--hot); }
+.ctl { display:flex; flex-wrap:wrap; gap:5px 4px; align-items:center; } .ctl button:not(.pl) { flex:1; padding:1px 0; font-size:12.5px; border-radius:6px; } button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
+.center { position:relative; display:flex; width:100%; } .center input { width:100%; margin:0; height:16px; position:relative; } .center::before { content:""; position:absolute; left:50%; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--dim); opacity:.6; }
+.snd { align-items:start; padding:5px 0; } .snd .who { align-items:flex-start; padding-left:calc(var(--d,0) * 16px + 6px); } .snd .pl { width:28px; height:28px; font-size:11px; } .snd b { font-size:13.5px; color:var(--c); font-weight:500; }
+.snd canvas { height:22px; margin-top:3px; } .snd p { margin:4px 0 0; font-size:13.5px; line-height:1.5; color:#cfc6b8; max-width:80ch; }
+.find { font-size:12.5px; white-space:nowrap; color:var(--dim); line-height:28px; } .find:hover { color:var(--ink); }
+.sections { position:relative; height:24px; } #secPick { margin-top:12px; }
+.sections button { position:absolute; top:0; bottom:0; border:0; border-right:2px solid var(--bg); border-radius:4px; padding:0 5px; text-align:left; overflow:hidden; text-overflow:ellipsis; font-size:12px; font-weight:600; line-height:24px; background:color-mix(in srgb,var(--c) 30%,var(--panel)); } .sections button:disabled { opacity:1; }
+.sections button:hover:not(:disabled) { background:color-mix(in srgb,var(--c) 45%,var(--panel)); } .sections button[aria-current=true] { background:var(--c); color:#1a1713; }
+#secNow { flex:1 1 200px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#aiBox.need > summary { color:var(--hot); font-weight:600; font-size:16px; } #aiBox.need > .box { border:1px solid var(--hot); } #aiBox { margin-top:16px; } #aiRow { margin-top:12px; }
+#dock { position:fixed; inset:auto 0 0; z-index:5; background:#110f0d; border-top:1px solid var(--line); }
+#dock .in { max-width:1360px; margin:0 auto; padding:10px 24px; } #dock .r { position:relative; } #dock .who { padding:0; } #line { height:50px; margin-top:4px; } #dock .r .vol input { flex:1; min-width:0; width:0; } #time { white-space:nowrap; }
+#more { margin-top:8px; font-size:13px; gap:6px 16px; } #more button { padding:3px 10px; }
 @media (max-width:760px) {
-  main { padding:24px 16px; } body { padding-bottom:230px; }
+  main { padding:24px 16px; } body { padding-bottom:270px; }
   #browser { grid-template-columns:minmax(0,1fr); } #side { height:auto; border-right:0; border-bottom:1px solid var(--line); padding:0 0 8px; } #dirs { max-height:170px; }
-  .track { grid-template-columns:40px minmax(0,1fr); gap:8px 12px; padding-left:calc(var(--d) * 14px); } .track canvas,.ctl { grid-column:1/-1; } .group .desc { margin-left:calc(var(--d) * 14px); } .mid { flex:1; } #dock .in { padding:10px 16px; }
+  .r { grid-template-columns:minmax(0,1fr); row-gap:6px; } .playhead { left:0; right:0; } .ctl { max-width:none; } .center { flex:1 1 90px; width:auto; } .group { padding-bottom:12px; }
+  #dock .in { padding:8px 16px; } #dock .r .vol { display:none; } #secNow { flex-basis:100%; }
 }
 </style>
 </head>
@@ -130,9 +132,8 @@ a { color:var(--hot); }
 
   <section class="box" id="pick" hidden>
     <div class="row"><b class="grow" id="fname"></b><button id="other">换一个文件</button></div>
-    <div class="sections" hidden></div>
+    <div class="sections" id="secPick" hidden></div>
     <canvas id="mix"></canvas>
-    <p class="small dim" id="secNow"></p>
     <div class="row"><label>拆多长 <select id="len"><option value="0" selected>整首</option><option value="60">60 秒</option><option value="30">30 秒</option></select></label>
       <span class="dim small grow" id="range"></span><button class="main" id="go">开始拆</button></div>
     <div id="prog" hidden><div class="bar"><i id="bar"></i></div><p class="dim small" id="stage" aria-live="polite" style="margin:8px 0 0"></p></div>
@@ -145,8 +146,9 @@ a { color:var(--hot); }
   <div class="row" id="aiRow"><span class="small dim" id="aiMsg" aria-live="polite"></span><button class="small" id="aiGo" hidden>重写说明</button></div>
 
   <section id="result" hidden>
-    <p class="dim small" id="noSolo" hidden></p>
-    <div id="tracks"></div>
+    <div class="row" id="resTop"><button id="fold">全部收起</button><span class="dim small grow" id="noSolo"></span>
+      <button id="deep" hidden>逐轨精听（更贵）</button><span class="seg2" id="views" hidden><button value="whole">听整首的说明</button><button value="parts">逐轨听的说明</button></span></div>
+    <div id="tracks"><div class="playhead"><i></i></div></div>
   </section>
 
   <details id="spBox"><summary>连接 Spotify（跟着正在播放的歌，自动找到本地文件）</summary><div class="box">
@@ -160,15 +162,18 @@ a { color:var(--hot); }
   <p class="dim small" style="margin-top:26px">都是在你电脑上运行的开源模型：先用 Meta 的 <a href="https://github.com/facebookresearch/demucs">HT-Demucs 6s</a> 拆成 6 轨，再用 <a href="https://huggingface.co/b33zy/drumsep-v2-onnx">DrumSep v2</a> 拆鼓、<a href="https://github.com/Anjok07/ultimatevocalremovergui">UVR</a> 的 Karaoke 2 拆主唱与和声。短镲和长镲是按每一下的长短自动分的，会有分错的。钢琴轨最容易混进别的声音。</p>
 </main>
 <div id="dock" hidden><div class="in">
-  <div class="sections" hidden></div>
-  <button class="main" id="play">播放</button><span id="time"></span>
-  <button id="all">听完整的</button><button id="unloop" disabled>取消循环</button>
-  <label class="small vol">音量 <input type="range" class="volume" min="0" max="1" step="0.01" aria-label="总音量"></label>
-  <span class="row"><span class="dim small">频段</span><span class="seg" id="band"></span></span>
-  <span class="row"><span class="dim small">位置</span><span class="seg" id="ms"></span></span>
+  <div class="r">
+    <div class="who"><button class="main" id="play">播放</button><span id="time"></span></div>
+    <div><div class="sections" id="secDock" hidden></div><canvas id="line" title="点一下跳到这里，拖动选一段循环"></canvas></div>
+    <label class="small vol">音量 <input type="range" class="volume" min="0" max="1" step="0.01" aria-label="总音量"></label>
+    <div class="playhead"><i></i></div>
+  </div>
+  <div class="row" id="more"><button id="all">听完整的</button><button id="unloop" disabled>取消循环</button>
+    <span class="row"><span class="dim">频段</span><span class="seg" id="band"></span></span>
+    <span class="row"><span class="dim">位置</span><span class="seg" id="ms"></span></span><span class="dim" id="secNow"></span></div>
 </div></div>
 <!-- 带版本号，更新后浏览器不会新旧文件混用；改版本时一起改 -->
-<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.20", "./library.js": "./library.js?v=0.9.20", "./spotify.js": "./spotify.js?v=0.9.20", "./ai.js": "./ai.js?v=0.9.20" } }</script>
-<script type="module" src="app.js?v=0.9.20"></script>
+<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.21", "./library.js": "./library.js?v=0.9.21", "./spotify.js": "./spotify.js?v=0.9.21", "./ai.js": "./ai.js?v=0.9.21" } }</script>
+<script type="module" src="app.js?v=0.9.21"></script>
 </body>
 </html>

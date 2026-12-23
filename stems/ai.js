@@ -25,8 +25,19 @@ const SYSTEM = [
   "以实际听到的声音为准，不要按曲风或歌曲数据去猜该有什么乐器。听不准的在那一条末尾标「（不确定）」，并写出最可能的一两种。只能描述类型，不要断言用了哪个插件、预设或采样包。",
   "底鼓、军鼓、闭镲、开镲、沙锤等各写一条；主唱、贴着主唱的叠唱、和声各写一条，名称里写明是主唱、叠唱还是和声。前奏、副歌、间奏里才出现的音色也要写。",
   "最后再写一个「### 结构」：从头到尾把整首歌分段，按时间顺序每段一条，首尾相接、不留空，第一段从 0:00 开始，最后一段到结尾。段名用 Intro（前奏）、Verse（主歌）、Pre-Chorus（导歌）、Chorus（副歌）、Post-Chorus（副歌后）、Bridge（桥段）、Interlude（间奏）、Outro（尾奏）；电子音乐用 Build-up（铺垫）、Drop（高潮）、Breakdown（回落）更合适就用这些。同名的加编号，如 Verse 1、Verse 2。冒号后用一句话说这一段加了或少了哪些声音。判断不准的在段名后加「（不确定）」。",
-  "每一条（音色）的最末尾加上它在歌里最清楚的一段时间，4 到 10 秒长，格式固定为 [分:秒-分:秒]，例如 [1:02-1:09]。结构的每一条也用同样的格式写这一段的起止时间，长度不限。时间从这段音频的开头算起。",
+  "每一条（音色）的最末尾写上它出现的时间，放在同一个方括号里，格式固定为 [分:秒-分:秒, 分:秒-分:秒]：第一段是它最清楚的地方，4 到 10 秒长；后面再列出它在歌里其他出现的大段，最多 5 段，从头到尾都有的就写一整段。例如 [1:02-1:09, 0:32-1:04, 2:10-2:40]。只在一处出现就只写一段。结构的每一条只写这一段的起止时间，长度不限。时间从这段音频的开头算起。",
 ].join("\n");
+
+// 逐轨精听用：只问这一轨可能有的几类
+const TRACKS = { drums: ["鼓", "鼓"], vocals: ["人声", "人声"], bass: ["贝斯", "Bass"], guitar: ["吉他", "Lead|Chord|Pad|其他"], piano: ["钢琴和电钢琴", "Lead|Chord|Pad|其他"], other: ["其他乐器（去掉鼓、人声、贝斯、吉他、钢琴之后剩下的，主要是合成器、弦乐、管乐、音效）", "Lead|Chord|Pad|FX|其他"] };
+export function trackPrompt(track) {
+  const [name, cats] = TRACKS[track], keep = new RegExp(`^### (${cats})(（|$)`);
+  return [
+    `这段音频不是完整的歌，是用软件从一首歌里单独拆出来的「${name}」这一轨。只写这一轨里真正属于它的声音。`,
+    "别的乐器漏进来的残留、拆分留下的金属感和断断续续的杂音都不是音色，不要写。整段几乎没有声音，就在标题下写「没听到」。",
+    ...SYSTEM.split("\n").filter((x) => (x.startsWith("### ") ? keep.test(x) : !x.startsWith("最后再写一个「### 结构」"))),
+  ].join("\n");
+}
 
 async function post(url, headers, body) {
   let res;
@@ -40,21 +51,22 @@ async function post(url, headers, body) {
   return j;
 }
 
-// 返回 Markdown。b64 是 MP3
-export async function describeSong({ provider, key, song, b64, seconds }) {
+// 返回 Markdown。b64 是 MP3；给了 track 就是只听拆出来的那一轨
+export async function describeSong({ provider, key, song, b64, seconds, track }) {
+  const system = track ? trackPrompt(track) : SYSTEM;
   const model = PROVIDERS[provider].model;
   const text = `${song ? `歌曲：${song}\n` : ""}音频长 ${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒。`;
   let out;
   if (provider === "gemini") {
     const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { "x-goog-api-key": key }, {
-      systemInstruction: { parts: [{ text: SYSTEM }] },
+      systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ inline_data: { mime_type: "audio/mpeg", data: b64 } }, { text }] }],
     });
     out = (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
   } else {
     const base = provider === "openai" ? "https://api.openai.com/v1" : "https://ark.cn-beijing.volces.com/api/v3";
     const j = await post(`${base}/responses`, { Authorization: `Bearer ${key}` }, {
-      model, instructions: SYSTEM,
+      model, instructions: system,
       input: [{ role: "user", content: [{ type: "input_audio", audio_url: `data:audio/mpeg;base64,${b64}` }, { type: "input_text", text }] }],
     });
     out = j.output_text || (j.output || []).filter((x) => x.type === "message").flatMap((x) => x.content || []).map((c) => c.text || "").join("");
