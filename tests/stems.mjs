@@ -45,6 +45,7 @@ assert.deepEqual(D.snapSections(flat, flat, secs).map((x) => x.start), [0, 8, 21
 const lines = (f, n) => readFileSync(new URL(f, import.meta.url), "utf8").match(new RegExp(`const ${n} = \\[\\n([\\s\\S]*?)\\n\\s*\\]\\.join`))[1].split("\n").map((x) => x.trim());
 const mine = lines("../stems/ai.js", "SYSTEM"), diff = lines("../ai-filter.js", "PROD_SYSTEM").filter((x) => !mine.includes(x));
 assert.ok(diff.length <= 2, "插件的 PROD_SYSTEM 改了，stems/ai.js 也要改：\n" + diff.join("\n"));
+assert.deepEqual(["厚实短尾底鼓（Sampled Acoustic Kick）", "细沙锤（Soft Shaker）（不确定）", "808 Bass", "Rhodes 类电钢琴（Electric Piano / Rhodes）", "底鼓"].map(D.sampleQuery), ["Sampled Acoustic Kick", "Soft Shaker", "808 Bass", "Electric Piano", ""]);
 console.log("AI NOTES ok");
 
 /* 二次拆分：频谱来回、切块、镲片分长短、音色归类 */

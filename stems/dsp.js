@@ -140,6 +140,12 @@ export function placeSound(root, category, name) {
   return { group, track: root };
 }
 
+// 音色名里的英文常用名，拿去素材站搜。「厚实短尾底鼓（Sampled Acoustic Kick）」→ Sampled Acoustic Kick
+export function sampleQuery(name) {
+  const all = [...String(name || "").matchAll(/[（(]([^（）()]*)[）)]/g)].map((m) => m[1]).filter((x) => /[a-z]{3}/i.test(x));
+  const q = all[0] || (String(name || "").match(/[a-z0-9][a-z0-9 '&-]*[a-z]/gi) || []).join(" ");
+  return q.split(/[\/,，、]/)[0].replace(/[^\w '&-]/g, " ").replace(/\s+/g, " ").trim();
+}
 // 取出「结构」：[{ name, listen, start, end }]，首尾相接，时间从这段音频开头算
 export function parseSections(md, dur) {
   const part = String(md || "").split(/^\s*#{1,6}\s*/m).find((x) => /^结构/.test(x));
