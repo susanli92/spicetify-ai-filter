@@ -1,7 +1,7 @@
 // 在后台线程里跑分离模型，页面不会卡。
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs";
-import { SEG } from "./dsp.js?v=0.9.18";
-import { splitDrums, splitVocals, splitCymbals } from "./spec.js?v=0.9.18";
+import { SEG } from "./dsp.js?v=0.9.19";
+import { splitDrums, splitVocals, splitCymbals } from "./spec.js?v=0.9.19";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)) : 1;
@@ -83,7 +83,7 @@ async function pickBackend() {
 }
 async function sub(kind, L, R) {
   await ensure(kind, backend);
-  const step = (p) => postMessage({ type: "stage", text: kind === "drums" ? "正在细分鼓：底鼓、军鼓、镲片…" : "正在细分人声：主唱、和声…", p });
+  const step = (p) => postMessage({ type: "stage", text: kind === "drums" ? "6 轨已经可以听了，正在继续细分鼓：底鼓、军鼓、镲片" : "正在继续细分人声：主唱、和声", p });
   step(0);
   if (kind === "vocals") return splitVocals(L, R, async (f) => {
     const o = await run("vocals", f);

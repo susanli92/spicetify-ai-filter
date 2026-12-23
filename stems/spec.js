@@ -72,14 +72,14 @@ export function istft(spec, at, n, bins, frames, len, shift = 0) {
 }
 
 // 切块跑、首尾交叠。fn(L, R) → [[l, r], …]，返回同样多的整段
-async function overlap(L, R, seg, count, fn, onStep) {
-  const len = L.length, lap = seg >> 2, hop = seg - lap, n = len <= seg ? 1 : Math.ceil((len - seg) / hop) + 1;
+async function overlap(L, R, seg, lap, count, fn, onStep) {
+  const len = L.length, hop = seg - lap, n = len <= seg ? 1 : Math.ceil((len - seg) / hop) + 1;
   const out = Array.from({ length: count }, () => [new Float32Array(len), new Float32Array(len)]);
   for (let i = 0; i < n; i++) {
     const s = i * hop, a = new Float32Array(seg), b = new Float32Array(seg);
     a.set(L.subarray(s, s + seg)); b.set(R.subarray(s, s + seg));
-    const res = await fn(a, b), m = Math.min(seg, len - s);
-    res.forEach((ch, t) => { for (let c = 0; c < 2; c++) {
+    const m = Math.min(seg, len - s), silent = !a.some((v) => Math.abs(v) > 1e-4) && !b.some((v) => Math.abs(v) > 1e-4); // 没声音的块不用跑
+    if (!silent) (await fn(a, b)).forEach((ch, t) => { for (let c = 0; c < 2; c++) {
       const d = out[t][c], x = ch[c];
       for (let k = 0; k < m; k++) d[s + k] += x[k] * (i > 0 && k < lap ? k / lap : i < n - 1 && k >= hop ? 1 - (k - hop) / lap : 1);
     } });
@@ -92,7 +92,7 @@ async function overlap(L, R, seg, count, fn, onStep) {
 const DRUM = { seg: 441000, n: 4096, bins: 2048, frames: 431, scale: 64 };
 export async function splitDrums(L, R, run, onStep) {
   const { seg, n, bins, frames, scale } = DRUM, size = bins * frames;
-  const [kick, snare, cym, toms] = await overlap(L, R, seg, 4, async (a, b) => {
+  const [kick, snare, cym, toms] = await overlap(L, R, seg, seg >> 3, 4, async (a, b) => {
     const mix = new Float32Array(seg * 2), mag = stft(a, b, n, bins, frames, HOP / 2);
     mix.set(a); mix.set(b, seg);
     for (let i = 0; i < mag.length; i++) mag[i] /= scale;
@@ -110,7 +110,7 @@ export async function splitDrums(L, R, run, onStep) {
 const VOC = { seg: HOP * 255, n: 5120, bins: 2048, frames: 256, gain: 1.065 };
 export async function splitVocals(L, R, run, onStep) {
   const { seg, n, bins, frames, gain } = VOC, size = bins * frames;
-  const [back] = await overlap(L, R, seg, 1, async (a, b) => {
+  const [back] = await overlap(L, R, seg, seg >> 2, 1, async (a, b) => {
     const input = stft(a, b, n, bins, frames);
     for (let c = 0; c < 4; c++) input.fill(0, c * size, c * size + 3 * frames);
     const { output } = await run({ input: [input, [1, 4, bins, frames]] });

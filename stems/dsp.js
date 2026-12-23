@@ -103,8 +103,11 @@ export function splitAnalysis(md) {
     const h = raw.match(/^\s*#{1,6}\s*(.+)$/);
     if (h) { cat = h[1].replace(/[（(].*$/, "").trim(); continue; }
     const li = raw.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
-    if (!li || !cat || /没听到/.test(li[1])) continue;
-    const text = li[1].replace(/\*\*/g, "").trim();
+    if (/结构/.test(cat) || !li || !cat || /没听到/.test(li[1])) continue;
+    let text = li[1].replace(/\*\*/g, "").trim();
+    const at = text.match(/\s*[[【(（]\s*(\d+):(\d\d)\s*[-–—~到至]+\s*(\d+):(\d\d)\s*[\]】)）][。.]?\s*$/); // 末尾的时间点，插件的分析没有
+    const time = at ? { start: at[1] * 60 + +at[2], end: at[3] * 60 + +at[4] } : {};
+    if (at) text = text.slice(0, at.index).trim();
     const name = (li[1].match(/\*\*(.+?)\*\*/) || [, text.split(/[：:]/)[0]])[1];
     let stem = "other";
     if (/^鼓|drum/i.test(cat)) stem = "drums";
@@ -112,7 +115,8 @@ export function splitAnalysis(md) {
     else if (/^(bass|贝斯)/i.test(cat)) stem = "bass";
     else if (/吉他|guitar/i.test(name)) stem = "guitar";
     else if (/钢琴|电钢|piano|rhodes|wurlitzer/i.test(name)) stem = "piano";
-    out[stem].push({ cat, text });
+    const cutAt = text.search(/[：:]/);
+    out[stem].push({ cat, text, name: cutAt < 0 ? text : text.slice(0, cutAt).trim(), listen: cutAt < 0 ? "" : text.slice(cutAt + 1).trim(), ...time });
   }
   return out;
 }
@@ -134,4 +138,35 @@ export function placeSound(root, category, name) {
   if (root === "bass") return { group: "bass", track: root };
   const group = /lead/i.test(cat) ? "lead" : /pad/i.test(cat) ? "pad" : /^fx/i.test(cat) ? "fx" : /^bass/i.test(cat) ? "bass" : /chord/i.test(cat) || root !== "other" ? "chord" : "rest";
   return { group, track: root };
+}
+
+// 取出「结构」：[{ name, listen, start, end }]，首尾相接，时间从这段音频开头算
+export function parseSections(md, dur) {
+  const part = String(md || "").split(/^\s*#{1,6}\s*/m).find((x) => /^结构/.test(x));
+  const list = !part ? [] : splitAnalysis("### 其他\n" + part.replace(/^.*\n/, "")).other.filter((x) => x.end != null && x.start < dur - 1).sort((a, b) => a.start - b.start);
+  const out = list.filter((x, i) => !i || x.start > list[i - 1].start + 1).map(({ name, listen, start }) => ({ name, listen, start }));
+  if (out[0]) out[0].start = 0;
+  return out.map((x, i) => ({ ...x, end: out[i + 1]?.start ?? dur }));
+}
+// AI 估的分段时间可能差几秒：在前后 3 秒里找声音变化最大的地方，把分界挪过去
+export function snapSections(L, R, sections, rate = SR) {
+  const hop = Math.round(rate / 10), n = Math.floor(L.length / hop), F = [];
+  let a = 0, b = 0;
+  const ka = 1 - Math.exp((-2 * Math.PI * 200) / rate), kb = 1 - Math.exp((-2 * Math.PI * 2500) / rate);
+  for (let i = 0; i < n; i++) { // 每 0.1 秒：低、中、高三段的音量
+    const e = [0, 0, 0];
+    for (let j = i * hop; j < (i + 1) * hop; j++) { const x = (L[j] + R[j]) / 2; a += ka * (x - a); b += kb * (x - b); e[0] += a * a; e[1] += (b - a) ** 2; e[2] += (x - b) ** 2; }
+    F.push(e.map((v) => Math.log10(v / hop + 1e-7)));
+  }
+  const mean = (from, to, k) => { let t = 0; for (let i = from; i < to; i++) t += F[i][k]; return t / (to - from); };
+  const change = (i) => (i < 5 || i > n - 5 ? 0 : [0, 1, 2].reduce((t, k) => t + Math.abs(mean(i, Math.min(n, i + 25), k) - mean(Math.max(0, i - 25), i, k)), 0));
+  const out = sections.map((x) => ({ ...x }));
+  for (let s = 1; s < out.length; s++) {
+    const at = Math.round(out[s].start * 10);
+    let best = at, top = 0;
+    for (let i = at - 30; i <= at + 30; i++) { const v = change(i) * (1 - Math.abs(i - at) / 90); if (v > top) { top = v; best = i; } }
+    if (top > 0.35 && best / 10 > out[s - 1].start + 1.5) out[s].start = best / 10; // 变化不明显就不动
+    out[s - 1].end = out[s].start;
+  }
+  return out;
 }
