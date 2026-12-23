@@ -1,4 +1,4 @@
-import { SR, STEMS, chunkCount, makeChunk, addChunk, rms, loudestWindow, peaks, encodeWav, decodeSong, splitAnalysis } from "./dsp.js";
+import { SR, STEMS, chunkCount, makeChunk, addChunk, rms, loudestWindow, peaks, encodeWav, decodeSong, splitAnalysis, placeSound } from "./dsp.js";
 import * as Lib from "./library.js";
 import * as Sp from "./spotify.js";
 import { PROVIDERS, describeStem } from "./ai.js";
@@ -6,10 +6,19 @@ import { PROVIDERS, describeStem } from "./ai.js";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const SHOW = [ // 页面上的顺序
-  ["drums", "鼓", "#f2785c"], ["vocals", "人声", "#f2b35a"], ["guitar", "吉他", "#a9c95f"],
-  ["piano", "钢琴", "#5fc9b0"], ["other", "其他", "#7fa8f0"], ["bass", "贝斯", "#c48be8"],
+// 每一轨：[名字, 小字说明, 下一层]。前 6 个是第一次拆出来的，后面的是二次拆分
+const INFO = {
+  drums: ["整组鼓", "", ["kick", "snare", "toms", "cym"]], vocals: ["全部人声", "", ["lead", "back"]],
+  guitar: ["吉他", ""], piano: ["钢琴", "含电钢琴"], bass: ["贝斯", ""], other: ["其他乐器", "合成器、弦乐、音效混在一起"],
+  kick: ["底鼓", "Kick"], snare: ["军鼓、拍手", "Snare / Clap"], toms: ["通鼓", "Toms"], cym: ["镲片", "Hi-Hat / Cymbal", ["hatShort", "hatLong"]],
+  hatShort: ["短镲", "闭镲、沙锤"], hatLong: ["长镲", "开镲、半开镲、吊镲"],
+  lead: ["主唱", "Lead Vocal"], back: ["和声、叠唱", "Backing Vocal"],
+};
+const GROUPS = [ // 和插件的「音色乐器分析」同一个顺序
+  ["drums", "鼓", "#f2785c", ["drums"]], ["vocals", "人声", "#f2b35a", ["vocals"]], ["lead", "Lead", "#e8d15f", []], ["chord", "Chord", "#a9c95f", ["guitar", "piano"]],
+  ["pad", "Pad", "#5fc9b0", []], ["fx", "FX", "#6fc3e8", []], ["bass", "Bass", "#c48be8", ["bass"]], ["rest", "其他", "#8fa6f5", ["other"]],
 ];
+const KEYS = GROUPS.flatMap((g) => g[3]); // 数字键 1 到 6
 
 // 没有显卡加速时要靠多线程，需要 sw.js 补响应头；第一次要刷新一下才生效。
 // 有显卡加速就用不着。
@@ -30,8 +39,9 @@ const audio = new Audio(); // 放原曲用
 let cur = null, queue = [], volume = 0.8;
 let ctx = null, mix = null, pick = [0, 0], busy = false;
 let worker = null, waiting = null;
-let stems = null, offset = 0, dur = 0; // 拆出来的 6 轨；offset 是它在原曲里的开始时间
+let stems = null, offset = 0, dur = 0; // 拆出来的各轨（含二次拆分）；offset 是它在原曲里的开始时间
 let sources = [], playing = false, t0 = 0, pos = 0, loop = null, solo = null, chain = null;
+let item = null; // 正在循环的那条 AI 音色
 const showErr = (m) => { $("err").textContent = m || ""; $("err").hidden = !m; };
 
 /* ---------- 选文件 ---------- */
@@ -50,7 +60,7 @@ async function openFile(f, item) {
     ctx ||= new AudioContext({ sampleRate: SR });
     const b = await ctx.decodeAudioData(await f.arrayBuffer());
     const L = b.getChannelData(0), R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
-    stop(); stems = null; $("tracks").hidden = $("dock").hidden = true;
+    stop(); stems = null; $("result").hidden = $("dock").hidden = true;
     mix = { L, R, dur: L.length / SR, name: f.name.replace(/\.[^.]+$/, ""), peaks: peaks(L, R, 900) };
   } catch (_) { showErr("这个文件打不开。请换成 mp3、flac、wav 或 m4a；从音乐 App 缓存里拿到的加密文件不能用。"); return false; }
   $("fname").textContent = f.name; drop.hidden = true; setLibOpen(false); $("pick").hidden = false; $("prog").hidden = true;
@@ -80,10 +90,10 @@ const stage = (t, p) => { $("stage").textContent = t; if (p != null) $("bar").st
 let backend = "";
 function ask(msg, transfer = []) {
   if (!worker) {
-    worker = new Worker("worker.js", { type: "module" });
+    worker = new Worker(`worker.js${new URL(import.meta.url).search}`, { type: "module" });
     worker.onmessage = ({ data: m }) => {
-      if (m.type === "download") stage(`第一次用要下载模型：${Math.round(m.got / 1e6)} / ${Math.round(m.total / 1e6)} MB，以后不用再下`, m.got / m.total);
-      else if (m.type === "stage") stage(m.text);
+      if (m.type === "download") stage(`第一次用要下载${m.name}：${Math.round(m.got / 1e6)} / ${Math.round(m.total / 1e6)} MB，以后不用再下`, m.got / m.total);
+      else if (m.type === "stage") stage(m.text, m.p);
       else if (m.type === "error") { const w = waiting; waiting = null; w?.reject(new Error(m.message)); }
       else {
         if (m.type === "ready") backend = m.backend;
@@ -92,7 +102,7 @@ function ask(msg, transfer = []) {
     };
     worker.onerror = () => { worker = null; const w = waiting; waiting = null; w?.reject(new Error("分离程序没能启动，检查网络后再试")); };
   }
-  return new Promise((resolve, reject) => { waiting = { resolve, reject, want: msg.type === "init" ? "ready" : "result" }; worker.postMessage(msg, transfer); });
+  return new Promise((resolve, reject) => { waiting = { resolve, reject, want: { init: "ready", run: "result", sub: "tracks" }[msg.type] }; worker.postMessage(msg, transfer); });
 }
 $("go").onclick = async () => {
   if (busy) return;
@@ -114,12 +124,30 @@ $("go").onclick = async () => {
       const left = Math.ceil(((performance.now() - began) / (i + 1)) * (n - i - 1) / 1000);
       stage(`正在拆（${backend === "webgpu" ? "显卡加速" : "处理器"}），${i + 1} / ${n}${left ? `，大约还要 ${left > 90 ? `${Math.ceil(left / 60)} 分钟` : `${left} 秒`}` : ""}`, (i + 1) / n);
     }
-    const ref = rms(L, R) || 1e-9;
-    stems = {}; offset = pick[0]; dur = L.length / SR; pos = 0; loop = null; solo = null;
-    STEMS.forEach((s, i) => {
-      const [l, r] = dest[i];
-      stems[s] = { buf: bufs[i], L: l, R: r, peaks: peaks(l, r, 700), quiet: rms(l, r) / ref < 0.03, vol: 1, mute: false, sounds: null };
-    });
+    const ref = rms(L, R) || 1e-9, made = {};
+    const node = (id, parent, buf, l, r) => {
+      const [name, note] = INFO[id];
+      made[id] = { id, parent, name, note, buf, L: l, R: r, peaks: peaks(l, r, 700), quiet: rms(l, r) / ref < (parent ? 0.04 : 0.03), vol: 1, mute: false, kids: [], sounds: null, msg: "" };
+      if (parent) made[parent].kids.push(id);
+    };
+    STEMS.forEach((s, i) => node(s, "", bufs[i], ...dest[i]));
+    for (const kind of ["drums", "vocals"]) { // 再拆细一层。没成功也不影响前面 6 轨
+      if (made[kind].quiet) continue;
+      try {
+        const l = made[kind].L.slice(), r = made[kind].R.slice();
+        const { tracks } = await ask({ type: "sub", kind, L: l, R: r }, [l.buffer, r.buffer]);
+        const add = (id, parent) => {
+          if (tracks[id]) { const b = ctx.createBuffer(2, L.length, SR); tracks[id].forEach((x, c) => b.copyToChannel(x, c)); node(id, parent, b, b.getChannelData(0), b.getChannelData(1)); }
+          else if (id === "cym") { // 分成了长短两组，合起来就是整个镲片，不用再存一份
+            made.cym = { ...made.drums, id, parent, name: INFO.cym[0], note: INFO.cym[1], buf: null, L: null, R: null, kids: [], quiet: false };
+            made.drums.kids.push("cym"); INFO.cym[2].forEach((k) => add(k, "cym"));
+            made.cym.peaks = made.hatShort.peaks.map((v, i) => Math.max(v, made.hatLong.peaks[i]));
+          }
+        };
+        INFO[kind][2].forEach((id) => add(id, kind));
+      } catch (e) { made[kind].msg = `没能再拆细：${e.message}`; }
+    }
+    stems = made; offset = pick[0]; dur = L.length / SR; pos = 0; loop = solo = item = null;
     stage(`拆好了，用了 ${Math.round((performance.now() - began) / 1000)} 秒`, 1);
     buildTracks();
   } catch (e) { showErr(`没拆成功：${e.message}`); $("prog").hidden = true; }
@@ -127,65 +155,102 @@ $("go").onclick = async () => {
 };
 
 /* ---------- 各轨 ---------- */
+const all = () => Object.values(stems);
+const under = (n) => n.kids.flatMap((k) => [stems[k], ...under(stems[k])]);
+function pcm(n) { // 这一轨的声音；没有单独存的就把下一层加起来
+  if (n.L) return [n.L, n.R];
+  const [a, ...rest] = n.kids.map((k) => pcm(stems[k])), out = [a[0].slice(), a[1].slice()];
+  for (const x of rest) for (let c = 0; c < 2; c++) for (let i = 0; i < out[c].length; i++) out[c][i] += x[c][i];
+  return out;
+}
+const playBtn = (what, onclick) => { const b = el("button", { className: "ico pl", title: `只听${what}` }); b.dataset.what = what; b.onclick = onclick; return b; };
+function setIcon(b, on) { b.textContent = on ? "❚❚" : "▶"; b.classList.toggle("on", on); b.setAttribute("aria-label", `${on ? "暂停" : "播放"}：${b.dataset.what}`); }
+
 function buildTracks() {
-  const box = $("tracks"); box.replaceChildren(); box.hidden = $("dock").hidden = false;
-  SHOW.forEach(([id, name, color], k) => {
-    const s = stems[id];
-    s.name = name; s.color = color;
-    s.row = el("div", { className: "track" }); s.row.style.setProperty("--c", color);
-    s.soloBtn = el("button", { className: "solo", title: `只听${name}（按 ${k + 1}）` }, name, el("kbd", { textContent: k + 1 }));
-    s.soloBtn.onclick = () => setSolo(solo === id ? null : id, true);
-    s.cv = el("canvas", { title: "点一下跳到这里，拖动选一段循环" });
-    dragLoop(s.cv);
-    const vol = el("input", { type: "range", min: 0, max: 1.5, step: 0.01, value: 1 }); vol.setAttribute("aria-label", `${name}音量`);
-    vol.oninput = () => { s.vol = +vol.value; gains(); };
-    s.muteBtn = el("button", { textContent: "静音" }); s.muteBtn.onclick = () => { s.mute = !s.mute; gains(); };
-    const save = el("button", { textContent: "下载" }); save.onclick = () => download(id);
-    s.list = el("ul");
-    const best = el("button", { className: "small", textContent: "循环最清楚的 8 秒" });
-    best.onclick = () => { const w = loudestWindow(s.L, s.R, 8); setSolo(id); setLoop(w, true); };
-    s.aiBtn = el("button", { className: "small", textContent: "让 AI 讲讲这一轨" }); s.aiBtn.onclick = () => runAi(id);
-    s.msg = el("span", { className: "small dim" });
-    if (s.quiet) s.msg.textContent = `这段里几乎没有${name}，听到的多半是漏过来的声音`;
-    s.row.append(el("div", { className: "top" }, s.soloBtn, s.cv, el("div", { className: "ctl" }, vol, s.muteBtn, save)),
-      el("div", { className: "more" }, el("div", { className: "row" }, best, s.aiBtn, s.msg), s.list));
-    box.append(s.row); renderSounds(id);
-  });
-  gains(); draw(); $("pick").scrollIntoView({ behavior: "smooth", block: "start" });
+  const box = $("tracks"); box.replaceChildren(); $("result").hidden = $("dock").hidden = false;
+  for (const [id, name, color, roots] of GROUPS) {
+    const g = el("section", { className: "group", id: `g-${id}` }, el("h2", { textContent: name })); g.style.setProperty("--c", color);
+    const add = (n, depth) => { n.color = color; g.append(trackRow(n, depth)); n.kids.forEach((k) => add(stems[k], depth + 1)); };
+    roots.forEach((r) => add(stems[r], 0));
+    g.append(el("ul")); box.append(g);
+  }
+  $("aiMsg").textContent = "";
+  renderSounds(); gains(); draw(); $("pick").scrollIntoView({ behavior: "smooth", block: "start" });
 }
-function renderSounds(id) {
-  const s = stems[id], ul = s.list; ul.replaceChildren();
-  if (s.sounds) {
-    for (const x of s.sounds) {
-      const b = el("button", { className: "seek", textContent: `${fmt(offset + x.start)} 听`, title: "循环播放这一小段" });
-      b.onclick = () => { setSolo(id); setLoop([x.start, x.end], true); };
-      ul.append(el("li", {}, b, el("span", { className: "cat", textContent: x.category }), el("b", { textContent: x.name }), x.listen ? `：${x.listen}` : ""));
+function trackRow(n, depth) {
+  const key = KEYS.indexOf(n.id) + 1;
+  n.play = playBtn(n.name, () => playTrack(n.id));
+  n.cv = el("canvas", { title: "点一下跳到这里，拖动选一段循环" }); dragLoop(n.cv);
+  const vol = el("input", { type: "range", min: 0, max: 2, step: 0.01, value: 1, title: "中间是原来的音量，双击回到中间" }); vol.setAttribute("aria-label", `${n.name}音量`);
+  vol.oninput = () => { if (Math.abs(vol.value - 1) < 0.05) vol.value = 1; n.vol = +vol.value; gains(); };
+  vol.ondblclick = () => { vol.value = n.vol = 1; gains(); };
+  n.muteBtn = el("button", { textContent: "静音" }); n.muteBtn.onclick = () => { n.mute = !n.mute; gains(); };
+  const best = el("button", { textContent: "循环", title: "循环它最清楚的 8 秒" });
+  best.onclick = () => { item = null; setSolo(n.id); setLoop(loudestWindow(...pcm(n), 8), true); };
+  const save = el("button", { textContent: "下载" }); save.onclick = () => download(n);
+  const note = n.msg || (n.quiet ? "这段里几乎没有" : n.note);
+  n.row = el("div", { className: "track" }, n.play, el("div", { className: "name" }, el("b", { textContent: n.name }), ...(key ? [el("kbd", { textContent: key, title: `按 ${key} 播放` })] : []), el("small", { textContent: note })),
+    n.cv, el("div", { className: "ctl" }, el("span", { className: "mid" }, vol), n.muteBtn, best, save));
+  n.row.style.setProperty("--d", depth); n.row.classList.toggle("quiet", n.quiet);
+  return n.row;
+}
+// AI（或插件分析）听出来的音色，放进对应的类里
+let icons = []; // [按钮, 音色]
+function renderSounds() {
+  icons = [];
+  for (const [id] of GROUPS) $(`g-${id}`).querySelector("ul").replaceChildren();
+  for (const root of STEMS) {
+    const s = stems[root], list = s.sounds || notes[root].map((x) => { const [name, ...rest] = x.text.split(/[：:]/); return { category: x.cat, name, listen: rest.join("：") }; });
+    for (const x of list) {
+      const at = placeSound(root, x.category, x.name);
+      let n = stems[at.track]; // 没拆出那一轨，就用上一层的
+      if (!n) n = stems[at.track.startsWith("hat") && stems.cym ? "cym" : root];
+      const b = playBtn(x.name, () => playItem(x, n.id)); icons.push([b, x]);
+      const when = x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}，` : "";
+      $(`g-${at.group}`).querySelector("ul").append(el("li", {}, b, el("div", {}, el("b", { textContent: x.name }), x.listen ? `：${x.listen}` : "",
+        el("small", { textContent: `${when}${n.id === at.track && !["other", "drums"].includes(n.id) ? `放的是拆出来的「${n.name}」这一轨` : `没有单独拆出来，放的是「${n.name}」${x.end ? "里它最清楚的几秒" : "整轨"}，会听到别的声音`}` }))));
     }
-  } else for (const x of notes[id]) ul.append(el("li", {}, el("span", { className: "cat", textContent: x.cat }), x.text));
+  }
+  for (const id of ["lead", "pad", "fx"]) $(`g-${id}`).hidden = !$(`g-${id}`).querySelector("li");
+  const none = GROUPS.filter((g) => $(`g-${g[0]}`).hidden).map((g) => g[1]);
+  $("noSolo").hidden = !none.length;
+  $("noSolo").textContent = STEMS.some((r) => stems[r].sounds) ? `AI 没听到明显的 ${none.join("、")}。` : `${none.join("、")} 模型拆不开，都混在「其他乐器」里。点「AI 细分」，会找出它们各在第几秒，点一下就能循环听。`;
+  marks();
 }
-async function runAi(id) {
-  const s = stems[id], prov = $("prov").value, key = $("key").value.trim();
-  if (!key) { $("aiBox").open = true; $("key").focus(); s.msg.textContent = "先在下面填一个 API Key"; return; }
-  s.aiBtn.disabled = true; s.msg.textContent = `${PROVIDERS[prov].name}正在听…`;
-  const mine = stems;
-  try {
-    const [a, b] = loudestWindow(s.L, s.R, 30), i0 = Math.floor(a * SR), n = Math.floor(((b - a) * SR) / 2);
-    const m = [new Float32Array(n), new Float32Array(n)]; // 降到 22.05 kHz，省流量
-    [s.L, s.R].forEach((ch, c) => { for (let k = 0; k < n; k++) m[c][k] = (ch[i0 + 2 * k] + (ch[i0 + 2 * k + 1] ?? 0)) / 2; });
-    const wavB64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.onerror = no; r.readAsDataURL(new Blob([encodeWav(m, SR / 2)])); });
-    const list = await describeStem({ provider: prov, key, stem: id, song: songName, wavB64, seconds: b - a });
-    if (mine !== stems) return;
-    s.sounds = list.map((x) => {
-      const st = Math.max(0, Math.min(b - a - 1, x.start));
-      return { ...x, start: a + st, end: a + Math.min(b - a, Math.max(x.end, st + 2)) };
-    });
-    s.msg.textContent = list.length ? "时间点是 AI 估的，可能差一两秒" : "AI 没在这一轨听到明显的乐器";
-    renderSounds(id);
-  } catch (e) { s.msg.textContent = `没成功：${e.message}`; }
-  finally { s.aiBtn.disabled = false; }
+async function toWav(L, R, a, b) { // 降到 22.05 kHz，省流量
+  const i0 = Math.floor(a * SR), n = Math.floor(((b - a) * SR) / 2), m = [new Float32Array(n), new Float32Array(n)];
+  [L, R].forEach((ch, c) => { for (let k = 0; k < n; k++) m[c][k] = (ch[i0 + 2 * k] + (ch[i0 + 2 * k + 1] ?? 0)) / 2; });
+  return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.onerror = no; r.readAsDataURL(new Blob([encodeWav(m, SR / 2)])); });
 }
-function download(id) {
-  const s = stems[id], a = el("a", { download: `${(song?.t || mix.name).replace(/[\\/:*?"<>|]/g, "_")} - ${s.name}.wav`, href: URL.createObjectURL(new Blob([encodeWav([s.L, s.R], SR)], { type: "audio/wav" })) });
+$("aiGo").onclick = async () => {
+  const prov = $("prov").value, key = $("key").value.trim(), msg = $("aiMsg"), mine = stems;
+  if (!key) { $("aiBox").open = true; $("key").focus(); msg.textContent = "先在下面填一个 API Key，和插件里用的是同一个"; return; }
+  let todo = STEMS.filter((r) => !stems[r].quiet && !stems[r].sounds);
+  if (!todo.length) todo = STEMS.filter((r) => !stems[r].quiet); // 全都听过了，再点就是重新听
+  const total = todo.length, bad = []; let done = 0;
+  const say = () => { msg.textContent = `${PROVIDERS[prov].name}正在一轨一轨地听，${done} / ${total}`; };
+  $("aiGo").disabled = true; say();
+  const work = async () => {
+    for (let r; (r = todo.shift());) {
+      const s = mine[r];
+      try {
+        const [a, b] = loudestWindow(s.L, s.R, 30);
+        const list = await describeStem({ provider: prov, key, stem: r, song: songName, wavB64: await toWav(s.L, s.R, a, b), seconds: b - a });
+        s.sounds = list.map((x) => {
+          const st = Math.max(0, Math.min(b - a - 1, x.start));
+          return { ...x, start: a + st, end: a + Math.min(b - a, Math.max(x.end, st + 2)) };
+        });
+      } catch (e) { bad.push(`${s.name}没成功（${e.message}）`); }
+      done++;
+      if (mine === stems) { say(); renderSounds(); }
+    }
+  };
+  await Promise.all([work(), work()]); // 一次两轨，太多会被限流
+  $("aiGo").disabled = false;
+  if (mine === stems) msg.textContent = bad.length ? `${bad.join("；")}。再点一次只重试这些。` : "听完了。时间点是 AI 估的，可能差一两秒。";
+};
+function download(n) {
+  const a = el("a", { download: `${(song?.t || mix.name).replace(/[\\/:*?"<>|]/g, "_")} - ${n.name}.wav`, href: URL.createObjectURL(new Blob([encodeWav(pcm(n), SR)], { type: "audio/wav" })) });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
@@ -203,7 +268,6 @@ function buildChain() {
   sp.connect(g.RL, 1).connect(mg, 0, 0); sp.connect(g.RR, 1).connect(mg, 0, 1);
   const out = G(volume * volume); mg.connect(out).connect(ctx.destination);
   chain = { input, out, hp: [hp, hp2], lp: [lp, lp2], g, stem: {} };
-  for (const s of STEMS) { chain.stem[s] = G(1); chain.stem[s].connect(input); }
 }
 function tools() {
   if (!chain) return;
@@ -213,16 +277,51 @@ function tools() {
   const m = { all: [1, 0, 0, 1], center: [0.5, 0.5, 0.5, 0.5], side: [0.5, 0.5, -0.5, -0.5] }[ms];
   ["LL", "LR", "RL", "RR"].forEach((k, i) => set(chain.g[k].gain, m[i]));
 }
+// 下面几层都没动过时放上一层原来的声音，音质最好；动了某一个细分，就改用下面几层拼起来
 function gains() {
-  for (const id of STEMS) {
-    const s = stems[id], on = solo ? solo === id : !s.mute;
-    if (chain) chain.stem[id].gain.setTargetAtTime(on ? s.vol : 0, ctx.currentTime, 0.012);
-    s.row.classList.toggle("off", !on);
-    s.soloBtn.setAttribute("aria-pressed", solo === id); s.muteBtn.setAttribute("aria-pressed", s.mute);
-  }
-  $("all").disabled = !solo && !STEMS.some((x) => stems[x].mute);
+  const set = (n, v) => {
+    if (!chain || !n.buf) return;
+    if (!chain.stem[n.id]) { chain.stem[n.id] = new GainNode(ctx, { gain: v }); chain.stem[n.id].connect(chain.input); }
+    chain.stem[n.id].gain.setTargetAtTime(v, ctx.currentTime, 0.012);
+  };
+  const walk = (n, vol, use, heard) => {
+    const kids = under(n), path = solo && (n.id === solo || kids.some((k) => k.id === solo));
+    heard ||= n.id === solo;
+    const v = n.mute && !path ? 0 : vol * n.vol, split = !n.buf || kids.some((k) => k.mute || k.vol !== 1 || k.id === solo);
+    set(n, use && !split && heard ? v : 0);
+    n.row.classList.toggle("off", !heard || !v); n.muteBtn.setAttribute("aria-pressed", n.mute);
+    n.kids.forEach((k) => walk(stems[k], v, use && split, heard));
+  };
+  for (const id of STEMS) walk(stems[id], 1, true, !solo);
+  $("all").disabled = !solo && !all().some((n) => n.mute);
+  marks();
 }
-function setSolo(id, start) { solo = id; gains(); if (start && id && !playing) play(); draw(); }
+function marks() {
+  if (!stems) return;
+  for (const n of all()) setIcon(n.play, playing && !item && solo === n.id);
+  for (const [b, x] of icons) setIcon(b, playing && item === x);
+}
+function setSolo(id) { solo = id; gains(); draw(); }
+// 每一轨的播放键：只听它；再点一下暂停
+function playTrack(id) {
+  if (playing && solo === id && !item) { stop(); draw(); return; }
+  if (item) { item = null; setLoop(null); } // 之前在循环某条音色，换成从头到尾地听
+  setSolo(id);
+  if (!loop) { // 现在这个位置没声音，就跳到它下一次出声的地方
+    const pk = stems[id].peaks, per = dur / pk.length, top = Math.max(...pk), t = Math.max(0, now()), i = Math.floor(t / per), near = Math.ceil(1.5 / per);
+    if (!pk.slice(i, i + near).some((v) => v > top * 0.2)) {
+      let j = pk.findIndex((v, k) => k >= i && v > top * 0.35);
+      if (j < 0) j = pk.findIndex((v) => v > top * 0.35);
+      if (j >= 0) seek(Math.max(0, j * per - 0.1));
+    }
+  }
+  if (!playing) play();
+}
+function playItem(x, id) {
+  if (playing && item === x) { stop(); draw(); return; }
+  if (!x.end) { item = null; if (loop) setLoop(null); if (playing) stop(); playTrack(id); item = x; marks(); return; } // 插件带来的分析没有时间点
+  item = x; setSolo(id); setLoop([x.start, x.end], true);
+}
 const now = () => {
   if (!playing) return pos;
   const t = pos + (ctx.currentTime - t0);
@@ -235,15 +334,15 @@ function play() {
   gains(); killSources();
   if (pos >= dur - 0.05 || (loop && (pos < loop[0] || pos >= loop[1]))) pos = loop ? loop[0] : 0;
   t0 = ctx.currentTime + 0.03;
-  sources = STEMS.map((id) => {
-    const n = new AudioBufferSourceNode(ctx, { buffer: stems[id].buf });
+  sources = all().filter((x) => x.buf).map(({ id, buf }) => {
+    const n = new AudioBufferSourceNode(ctx, { buffer: buf });
     if (loop) { n.loop = true; [n.loopStart, n.loopEnd] = loop; }
     n.connect(chain.stem[id]); n.start(t0, pos); return n;
   });
   sources[0].onended = () => { if (!loop) { stop(); pos = 0; draw(); } };
-  playing = true; $("play").textContent = "暂停"; requestAnimationFrame(tick);
+  playing = true; $("play").textContent = "暂停"; marks(); requestAnimationFrame(tick);
 }
-function stop() { if (playing) pos = Math.max(0, now()); playing = false; killSources(); $("play").textContent = "播放"; }
+function stop() { if (playing) pos = Math.max(0, now()); playing = false; killSources(); $("play").textContent = "播放"; marks(); }
 function seek(t) { const was = playing; stop(); pos = Math.max(0, Math.min(dur - 0.01, t)); if (was) play(); draw(); }
 function setLoop(l, start) {
   const was = playing; stop();
@@ -256,7 +355,7 @@ function draw() {
   if (!stems) return;
   const t = Math.max(0, now());
   $("time").textContent = `${fmt(offset + t)} / ${fmt(offset + dur)}`;
-  for (const id of STEMS) wave(stems[id].cv, stems[id].peaks, stems[id].color, dur, { at: t, loop });
+  for (const n of all()) wave(n.cv, n.peaks, n.color, dur, { at: t, loop });
 }
 function wave(cv, pk, color, total, { at, loop, hi } = {}) {
   const d = devicePixelRatio || 1, W = Math.round(cv.clientWidth * d), H = Math.round(cv.clientHeight * d);
@@ -280,6 +379,7 @@ function dragLoop(cv) {
   cv.onpointerdown = (e) => { from = at(e); cv.setPointerCapture(e.pointerId); };
   cv.onpointerup = (e) => {
     if (from == null) return;
+    item = null; // 自己选了位置，不再算在循环那条音色
     const b = at(e), a = from; from = null;
     if (Math.abs(b - a) > 0.4) setLoop([Math.min(a, b), Math.max(a, b)], true);
     else if (loop && (b < loop[0] || b > loop[1])) { setLoop(null); seek(b); } else seek(b);
@@ -299,13 +399,13 @@ function seg(id, items, set) {
 seg("band", [["all", "全部", "不过滤"], ["low", "低", "250 Hz 以下：底鼓、贝斯"], ["mid", "中", "250 到 2000 Hz：和弦、人声主体"], ["high", "高", "2000 Hz 以上：镲片、气声、亮的合成器"]], (v) => { band = v; });
 seg("ms", [["all", "全部", "正常立体声"], ["center", "中间", "左右一样的声音：主唱、贝斯、Lead"], ["side", "两侧", "左右不一样的声音：铺底、叠加的合成器、混响。单声道的声音会变安静"]], (v) => { ms = v; });
 $("play").onclick = () => (playing ? (stop(), draw()) : play());
-$("all").onclick = () => { for (const s of STEMS) stems[s].mute = false; setSolo(null); };
-$("unloop").onclick = () => { const p = now(); setLoop(null); seek(p); };
+$("all").onclick = () => { for (const n of all()) n.mute = false; if (item) { item = null; setLoop(null); } setSolo(null); };
+$("unloop").onclick = () => { const p = now(); item = null; setLoop(null); seek(p); };
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range")) return;
   if (!stems) { if (e.code === "Space" && cur && e.target.tagName !== "BUTTON") { e.preventDefault(); toggleSong(cur); } return; }
   if (e.code === "Space") { e.preventDefault(); $("play").click(); }
-  else if (e.key >= "1" && e.key <= "6") { const id = SHOW[e.key - 1][0]; setSolo(solo === id ? null : id, true); }
+  else if (e.key >= "1" && e.key <= "6") playTrack(KEYS[e.key - 1]);
   else if (e.key === "0") $("all").click();
 });
 /* ---------- 当前歌曲 ---------- */
@@ -563,7 +663,7 @@ async function follow() {
 function loadPlaying(n) {
   if (busy) return;
   $("nowMsg").hidden = true;
-  stop(); mix = stems = null; $("pick").hidden = $("tracks").hidden = $("dock").hidden = true; drop.hidden = false;
+  stop(); mix = stems = null; $("pick").hidden = $("result").hidden = $("dock").hidden = true; drop.hidden = false;
   setSong({ t: n.title, a: n.artist });
   if (lib.length) matchSong();
 }

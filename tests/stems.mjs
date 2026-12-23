@@ -1,6 +1,7 @@
 // 「拆开听」网页的计算部分，以及插件带过去的链接能不能解开
 import assert from "node:assert/strict";
 import * as D from "../stems/dsp.js";
+import * as S from "../stems/spec.js";
 
 for (const len of [1000, D.SEG, D.SEG + 1, D.STRIDE * 2 + 5000, D.SEG * 3]) {
   const L = Float32Array.from({ length: len }, (_, i) => Math.sin(i / 50)), R = L.map((x) => -x / 2);
@@ -26,6 +27,40 @@ const enc = Buffer.from(JSON.stringify({ t: "晴天 🎸", a: "x", p: md })).toS
 assert.equal(D.decodeSong("#s=" + enc).t, "晴天 🎸");
 assert.equal(D.decodeSong("#s=@@"), null);
 console.log("STEMS ok");
+
+/* 二次拆分：频谱来回、切块、镲片分长短、音色归类 */
+const N = 44100 * 13, noise = () => Float32Array.from({ length: N }, () => Math.random() - 0.5), nl = noise(), nr = noise();
+const near = (a, b, tol, what) => { let w = 0; for (let i = 0; i < b.length; i++) w = Math.max(w, Math.abs(a[i] - b[i])); assert.ok(w < tol, `${what} 误差 ${w}`); };
+for (const n of [4096, 5120]) {
+  const len = 44100, fr = Math.floor(len / 1024) + 2, a = nl.subarray(0, len), b = nr.subarray(0, len);
+  const [x, y] = S.istft(S.stft(a, b, n, n / 2 + 1, fr), 0, n, n / 2 + 1, fr, len);
+  near(x, a, 1e-5, `频谱 ${n} 左`); near(y, b, 1e-5, `频谱 ${n} 右`);
+}
+{ // 假的鼓模型：底鼓 = 时域原样，军鼓 = 频谱原样，其余静音
+  const run = async ({ mix, mag }) => {
+    const [m, ms] = mix, [g, gs] = mag, time = new Float32Array(m.length * 4), freq = new Float32Array(g.length * 4);
+    assert.deepEqual([ms, gs], [[1, 2, 441000], [1, 4, 2048, 431]]);
+    time.set(m, 0); freq.set(g, g.length); return { time, freq };
+  };
+  const r = await S.splitDrums(nl, nr, run);
+  near(r.kick[0], nl, 1e-5, "底鼓"); near(r.kick[1], nr, 1e-5, "底鼓右"); near(r.snare[1], nr, 0.02, "军鼓"); assert.ok(D.rms(...r.toms) < 1e-6);
+  const v = await S.splitVocals(nl, nr, async ({ input }) => ({ output: input[0] }));
+  near(v.lead[0].map((x, i) => x + v.back[0][i]), nl, 1e-5, "主唱加和声");
+}
+{ // 每 0.25 秒一下，单数短、双数长
+  const x = new Float32Array(44100 * 6), hit = (at, decay, len) => { for (let i = 0; i < len; i++) x[at + i] += (Math.random() - 0.5) * Math.exp(-i / 44100 / decay); };
+  for (let k = 0; k < 11; k++) hit(Math.round((0.1 + k * 0.5) * 44100), 0.015, 5000), hit(Math.round((0.35 + k * 0.5) * 44100), 0.16, 10000);
+  const c = S.splitCymbals(x, x), at = (y, s) => D.rms(y, y, Math.round(s * 44100), Math.round((s + 0.05) * 44100));
+  near(c.short[0].map((v, i) => v + c.long[0][i]), x, 1e-6, "长短相加");
+  assert.ok(at(c.short[0], 1.1) > 20 * at(c.long[0], 1.11) && at(c.long[0], 1.35) > 20 * at(c.short[0], 1.36));
+  assert.equal(S.splitCymbals(new Float32Array(90000), new Float32Array(90000)), null);
+}
+const put = (...a) => Object.values(D.placeSound(...a)).join("/");
+assert.deepEqual([put("drums", "鼓", "半开镲（Half-Open Hi-Hat）"), put("drums", "鼓", "细碎闭镲（Closed Hi-Hat）"), put("drums", "鼓", "细沙锤（Soft Shaker）"), put("drums", "鼓", "厚实短尾底鼓（Sampled Acoustic Kick）"), put("drums", "其他打击乐", "康加鼓")],
+  ["drums/hatLong", "drums/hatShort", "drums/hatShort", "drums/kick", "drums/drums"]);
+assert.deepEqual([put("vocals", "人声", "高音区假声和声"), put("vocals", "人声", "气声男假声主唱"), put("vocals", "叠唱", "同度叠唱"), put("other", "Pad", "x"), put("guitar", "其他", "x"), put("other", "弦乐", "x"), put("bass", "Bass", "x")],
+  ["vocals/back", "vocals/lead", "vocals/vocals", "pad/other", "chord/guitar", "rest/other", "bass/bass"]);
+console.log("SPLIT2 ok");
 
 /* 本地音乐匹配和标签 */
 const L = await import("../stems/library.js");
@@ -71,6 +106,6 @@ console.log("LIBRARY ok");
 /* 网页文件的版本号要和插件一致，否则浏览器会用到旧文件 */
 const { readFileSync } = await import("node:fs");
 const ver = readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8").match(/const VERSION = "([^"]+)"/)[1];
-const vs = readFileSync(new URL("../stems/index.html", import.meta.url), "utf8").match(/\?v=[\d.]+/g);
-assert.ok(vs.length === 5 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 的 ?v= 要改成 ${ver}`);
+const vs = ["index.html", "worker.js"].flatMap((f) => readFileSync(new URL(`../stems/${f}`, import.meta.url), "utf8").match(/\?v=[\d.]+/g));
+assert.ok(vs.length === 7 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 和 worker.js 的 ?v= 要改成 ${ver}`);
 console.log("PAGE VERSION ok");

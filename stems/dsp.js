@@ -116,3 +116,22 @@ export function splitAnalysis(md) {
   }
   return out;
 }
+
+// 一条音色归到哪一类（group）、点播放时放哪一轨（track）。category 可能是 AI 写的，也可能是插件分析的标题
+export function placeSound(root, category, name) {
+  const cat = String(category || ""), t = `${cat} ${name || ""}`, is = (re) => re.test(t);
+  if (root === "drums") {
+    let track = "drums";
+    if (is(/闭镲|closed|沙锤|shaker/i)) track = "hatShort";
+    else if (is(/开镲|open.?hat|half.?open|吊镲|叮叮镲|crash|ride|splash|china/i)) track = "hatLong";
+    else if (is(/镲|hi.?hat|cymbal/i)) track = "cym";
+    else if (is(/军鼓|拍手|snare|clap|rim/i)) track = "snare";
+    else if (is(/通鼓|嗵鼓|\btoms?\b/i)) track = "toms";
+    else if (is(/底鼓|kick|808/i)) track = "kick";
+    return { group: "drums", track };
+  }
+  if (root === "vocals") return { group: "vocals", track: is(/和声|harmon|backing/i) ? "back" : is(/叠唱|double/i) ? "vocals" : is(/主唱|lead/i) ? "lead" : "vocals" };
+  if (root === "bass") return { group: "bass", track: root };
+  const group = /lead/i.test(cat) ? "lead" : /pad/i.test(cat) ? "pad" : /^fx/i.test(cat) ? "fx" : /^bass/i.test(cat) ? "bass" : /chord/i.test(cat) || root !== "other" ? "chord" : "rest";
+  return { group, track: root };
+}

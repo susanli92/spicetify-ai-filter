@@ -61,23 +61,19 @@ canvas { display:block; width:100%; cursor:pointer; touch-action:none; }
 #pick canvas { height:76px; margin:12px 0; }
 .bar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:10px; }
 .bar i { display:block; height:100%; width:0; background:var(--hot); }
-#tracks { margin-top:22px; border-top:1px solid var(--line); }
-.track { border-bottom:1px solid var(--line); padding:14px 0; }
-.track .top { display:grid; grid-template-columns:150px minmax(0,1fr) 204px; gap:18px; align-items:center; }
-.track canvas { height:60px; }
-.track.off canvas { opacity:.28; }
-.solo { width:100%; text-align:left; padding:9px 14px; font-size:16px; font-weight:600; border-color:transparent; background:var(--panel); display:flex; align-items:center; gap:10px; }
-.solo::before { content:""; width:10px; height:10px; border-radius:50%; background:var(--c); flex:none; }
-.solo kbd { margin-left:auto; font:12px/1 inherit; color:var(--dim); }
-.solo[aria-pressed=true] { background:var(--c); color:#1a1713; }
-.solo[aria-pressed=true]::before { background:#1a1713; } .solo[aria-pressed=true] kbd { color:#1a1713; }
-.ctl { display:flex; gap:8px; align-items:center; } .ctl input { width:80px; flex:1; }
-.ctl button { padding:4px 10px; font-size:13px; } button[aria-pressed=true]:not(.solo) { background:var(--ink); color:var(--bg); }
-.more { margin:10px 0 0 168px; }
-.more ul { list-style:none; margin:10px 0 0; padding:0; display:grid; gap:8px; }
-.more li { max-width:74ch; } .more li b { font-weight:600; }
-.cat { font-size:13px; color:var(--c); margin-right:8px; }
-.seek { padding:1px 9px; font-size:13px; margin-right:8px; font-variant-numeric:tabular-nums; }
+#result { margin-top:22px; }
+.group { border-top:1px solid var(--line); padding:14px 0 16px; }
+.group h2 { font-size:18px; line-height:1.4; margin:0 0 4px; color:var(--c); font-weight:650; }
+.track { display:grid; grid-template-columns:40px calc(196px - var(--d) * 26px) minmax(0,1fr) auto; gap:14px; align-items:center; padding:6px 0 6px calc(var(--d) * 26px); }
+.track canvas { height:calc(54px - var(--d) * 8px); }
+.track.off canvas,.track.off .name { opacity:.35; } .track.quiet .name { opacity:.55; }
+.pl { width:40px; height:40px; font-size:14px; border-color:var(--c); color:var(--c); } .pl:hover { background:color-mix(in srgb,var(--c) 18%,transparent); } .pl.on { background:var(--c); color:#1a1713; }
+.name b { font-weight:600; } .name small { display:block; color:var(--dim); font-size:12.5px; line-height:1.35; }
+kbd { font:11px/1 inherit; color:var(--dim); border:1px solid var(--line); border-radius:4px; padding:2px 5px; margin-left:8px; }
+.ctl { display:flex; gap:6px; align-items:center; } .ctl button { padding:4px 9px; font-size:13px; } button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
+.mid { position:relative; display:flex; width:96px; margin-right:4px; } .mid input { width:100%; margin:0; position:relative; } .mid::before { content:""; position:absolute; left:50%; top:-3px; bottom:-3px; width:2px; margin-left:-1px; background:var(--dim); opacity:.6; }
+.group ul { list-style:none; margin:0; padding:0; }
+.group li { display:grid; grid-template-columns:40px minmax(0,72ch); gap:14px; align-items:start; padding:8px 0; } .group li b { font-weight:600; } .group li small { display:block; color:var(--dim); }
 #dock { position:fixed; inset:auto 0 0; background:#110f0dF5; border-top:1px solid var(--line); }
 #dock .in { max-width:1080px; margin:0 auto; padding:12px 24px; display:flex; flex-wrap:wrap; gap:10px 22px; align-items:center; }
 #play { min-width:92px; } #time { font-variant-numeric:tabular-nums; min-width:104px; }
@@ -89,14 +85,14 @@ a { color:var(--hot); }
 @media (max-width:760px) {
   main { padding:24px 16px; } body { padding-bottom:230px; }
   #browser { grid-template-columns:minmax(0,1fr); } #side { height:auto; border-right:0; border-bottom:1px solid var(--line); padding:0 0 8px; } #dirs { max-height:170px; }
-  .track .top { grid-template-columns:1fr; gap:10px; } .more { margin-left:0; } #dock .in { padding:10px 16px; }
+  .track { grid-template-columns:40px minmax(0,1fr); gap:8px 12px; padding-left:calc(var(--d) * 14px); } .track canvas,.ctl { grid-column:1/-1; } .mid { flex:1; } #dock .in { padding:10px 16px; }
 }
 </style>
 </head>
 <body>
 <main>
   <header><h1 id="title">把一首歌拆成一件件乐器来听</h1>
-  <p id="sub">选一首本地音乐，点「分析」，网页会在你自己的电脑上把它拆成鼓、贝斯、人声、吉他、钢琴和其他。文件不会上传。</p></header>
+  <p id="sub">选一首本地音乐，点「分析」，网页会在你自己的电脑上把它拆成底鼓、军鼓、镲片、主唱、和声、贝斯、吉他、钢琴等，每一轨都能单独听。文件不会上传。</p></header>
 
   <p id="nowMsg" hidden></p>
 
@@ -131,7 +127,15 @@ a { color:var(--hot); }
     <div id="prog" hidden><div class="bar"><i id="bar"></i></div><p class="dim small" id="stage" aria-live="polite" style="margin:8px 0 0"></p></div>
   </section>
 
-  <section id="tracks" hidden></section>
+  <section id="result" hidden>
+    <div class="row"><button class="main" id="aiGo">AI 细分</button><span class="small dim grow" id="aiMsg" aria-live="polite"></span></div>
+    <p class="dim small" id="noSolo" style="margin:10px 0 0"></p>
+    <details id="aiBox" style="margin:10px 0 18px"><summary>AI 设置</summary><div class="box">
+      <div class="row"><select id="prov" aria-label="AI 服务商"></select><input type="password" class="grow" id="key" placeholder="粘贴 API Key" autocomplete="off" aria-label="API Key"></div>
+      <p class="dim small" style="margin:10px 0 0">可以用插件「设置」里的同一个 Key。Key 只存在这个浏览器里。点「AI 细分」时，会把每一轨最清楚的 30 秒发给你选的服务商（最多 6 段），按它的价格计费。</p>
+    </div></details>
+    <div id="tracks"></div>
+  </section>
 
   <details id="spBox"><summary>连接 Spotify（跟着正在播放的歌，自动找到本地文件）</summary><div class="box">
     <div id="spOff"><p style="margin:0 0 10px">只需要设置一次，要用 Premium 账号：</p>
@@ -141,11 +145,7 @@ a { color:var(--hot); }
       <div class="row"><input type="text" class="grow" id="cid" placeholder="Client ID" autocomplete="off" spellcheck="false" aria-label="Client ID"><button class="main" id="spLogin">连接 Spotify</button></div></div>
     <div id="spOn" class="row" hidden><span class="grow">已连接 Spotify</span><button id="spOut">断开</button></div>
   </div></details>
-  <details id="aiBox"><summary>AI 说明设置（想让 AI 讲每一轨是什么音色时才需要）</summary><div class="box">
-    <div class="row"><select id="prov" aria-label="AI 服务商"></select><input type="password" class="grow" id="key" placeholder="粘贴 API Key" autocomplete="off" aria-label="API Key"></div>
-    <p class="dim small" style="margin:10px 0 0">可以用插件「设置」里的同一个 Key。Key 只存在这个浏览器里。点「让 AI 讲讲这一轨」时，会把那一轨最清楚的 30 秒发给你选的服务商，按它的价格计费。</p>
-  </div></details>
-  <p class="dim small" style="margin-top:26px">分离用的是 Meta 的开源模型 <a href="https://github.com/facebookresearch/demucs">HT-Demucs 6s</a>。Lead、Pad、FX 没有单独的轨，大多在「其他」里；钢琴轨最容易混进别的声音。</p>
+  <p class="dim small" style="margin-top:26px">都是在你电脑上运行的开源模型：先用 Meta 的 <a href="https://github.com/facebookresearch/demucs">HT-Demucs 6s</a> 拆成 6 轨，再用 <a href="https://huggingface.co/b33zy/drumsep-v2-onnx">DrumSep v2</a> 拆鼓、<a href="https://github.com/Anjok07/ultimatevocalremovergui">UVR</a> 的 Karaoke 2 拆主唱与和声。短镲和长镲是按每一下的长短自动分的，会有分错的。钢琴轨最容易混进别的声音。</p>
 </main>
 <div id="dock" hidden><div class="in">
   <button class="main" id="play">播放</button><span id="time"></span>
@@ -155,7 +155,7 @@ a { color:var(--hot); }
   <span class="row"><span class="dim small">位置</span><span class="seg" id="ms"></span></span>
 </div></div>
 <!-- 带版本号，更新后浏览器不会新旧文件混用；改版本时一起改 -->
-<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.17", "./library.js": "./library.js?v=0.9.17", "./spotify.js": "./spotify.js?v=0.9.17", "./ai.js": "./ai.js?v=0.9.17" } }</script>
-<script type="module" src="app.js?v=0.9.17"></script>
+<script type="importmap">{ "imports": { "./dsp.js": "./dsp.js?v=0.9.18", "./library.js": "./library.js?v=0.9.18", "./spotify.js": "./spotify.js?v=0.9.18", "./ai.js": "./ai.js?v=0.9.18" } }</script>
+<script type="module" src="app.js?v=0.9.18"></script>
 </body>
 </html>

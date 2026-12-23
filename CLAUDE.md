@@ -9,12 +9,12 @@
 - 提交身份：`git -c user.name="susanli92" -c user.email="susanli92@users.noreply.github.com" commit`
 - 推送：`timeout 90 git -c push.negotiate=true push`
 - 改动在 `claude/...` 分支上开 PR，测试通过后**直接合并到 main**，不用再问用户（用户 2026-12-22 明确说过默认合并）。
-- 每次改动都要同时改两处版本号：`ai-filter.js` 开头的 `// VERSION:` 和 `const VERSION`。改了 `stems/` 时，`stems/index.html` 底部的 `?v=` 也要一起改（`stems.mjs` 会检查）。
+- 每次改动都要同时改两处版本号：`ai-filter.js` 开头的 `// VERSION:` 和 `const VERSION`。改了 `stems/` 时，`stems/index.html` 底部和 `worker.js` 开头的 `?v=` 也要一起改（`stems.mjs` 会检查）。
 - 用户更新方式（PowerShell）：`iwr -useb https://raw.githubusercontent.com/susanli92/spicetify-ai-filter/main/install.ps1 | iex`，然后完全退出 Spotify 再打开。
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.17
+## 当前版本：v0.9.18
 
 ## 文件
 
@@ -70,8 +70,12 @@
 地址：https://susanli92.github.io/spicetify-ai-filter/stems/ （GitHub Pages，main 分支根目录）。纯静态，没有构建步骤。**仓库改成私有后，免费账号的 Pages 会停掉，网页就打不开。**
 
 - **音频只用用户自己的本地文件**（用户硬盘里约 2000 首）。Spotify 开发者政策禁止把它的音频（包括 30 秒试听）送进机器学习模型，不要改成拿试听来拆。
-- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 / FLAC / M4A 标签和封面、匹配歌名；`spotify.js` 登录（PKCE）、正在播放；`worker.js` 跑模型；`ai.js` 让 AI 听某一轨；`app.js` 界面；`sw.js` 补多线程响应头。
-- **模型**：HT-Demucs 6s（鼓、贝斯、其他、人声、吉他、钢琴），第一次从 Hugging Face 下载 285 MB，存在 Cache API。有 WebGPU 用显卡，否则用处理器多线程。只能用 `kramp/htdemucs-6s-webgpu-onnx`：`StemSplitio` 原版在 onnxruntime-web 里建不起来（`ConstantOfShape` 没有实现，实测）。Lead / Pad / FX 模型分不开，都在「其他」里，所以加了频段、中间/两侧，以及 AI 说明里可点的时间点。
+- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 / FLAC / M4A 标签和封面、匹配歌名；`spotify.js` 登录（PKCE）、正在播放；`worker.js` 跑模型；`spec.js` 频谱变换和二次拆分；`ai.js` 让 AI 听某一轨；`app.js` 界面；`sw.js` 补多线程响应头。
+- **模型**：HT-Demucs 6s（鼓、贝斯、其他、人声、吉他、钢琴），第一次从 Hugging Face 下载 285 MB，存在 Cache API。有 WebGPU 用显卡，否则用处理器多线程。只能用 `kramp/htdemucs-6s-webgpu-onnx`：`StemSplitio` 原版在 onnxruntime-web 里建不起来（`ConstantOfShape` 没有实现，实测）。Lead / Pad / FX 模型分不开，都在「其他」里，所以加了频段、中间/两侧。
+- **二次拆分**（v0.9.18，用户 2026-12-24 要求像插件的音色乐器分析那样细分）：6 轨之后，鼓用 `b33zy/drumsep-v2-onnx`（MIT，168 MB）拆成底鼓、军鼓、通鼓、镲片；人声用 UVR `UVR_MDXNET_KARA_2`（MIT，53 MB，n_fft 5120，输出乘 1.065 是和声，人声减去它是主唱）。镲片再由 `splitCymbals` 按每一下的长短分成短镲、长镲（只是按时间切，同时响的分不开）。二次拆分失败不影响前面 6 轨。
+  - 用真实鼓采样拼的 6 套鼓比过：DrumSep 底鼓 17.7 dB、军鼓 7.3、镲片 10.4；LarsNet 是 10.3 / 5.1 / 1.0，而且禁止商用，不要换成它。
+  - 分组和插件一样：鼓、人声、Lead、Chord、Pad、FX、Bass、其他。Lead / Pad / FX 没有能拆的模型，点「AI 细分」后按类列出音色，▶ 循环「其他乐器」里那几秒，并写明「没有单独拆出来」。`placeSound` 决定每条音色归哪类、放哪一轨。
+  - 每轨的 ▶ 是「只听它」，当前位置没声音会跳到下一次出声处。音量滑块 0 到 2，默认正中间（原音量）。下面几层都没动过时放上一层原来的声音，动了才用细分拼（`gains()`）。
 - **本地音乐库**（v0.9.16 改成两栏，用户 2026-12-24 要求）：左边文件夹树，右边歌曲（封面、歌名、歌手、播放键、「分析」键）。点「分析」才拆，而且马上开始拆；点歌名或播放键只是播放。不拆也能直接播放原曲（`<audio>`），有音量、进度、上一首/下一首；音量同时管拆开的各轨。封面滚到才读，先看文件自带的（MP3 / FLAC / M4A），再看文件夹里的 cover.jpg，缩成 96px 只放内存；歌名歌手缓存在 IndexedDB `tags2`。左边可以添加好几个文件夹（v0.9.17），× 只是从列表移除；`showDirectoryPicker` 的句柄存 IndexedDB `dirs`（旧的单个 `dir` 会自动接上），路径前面带文件夹名；歌名和歌手都对上（0.8 分以上）才自动打开，否则列出候选让用户挑。
 - **连接 Spotify**：用户自己在开发者后台建应用，填 Client ID（需要 Premium），只用来跟着正在播放的歌找文件。**顶部的 Spotify 封面、播放器、链接已在 v0.9.17 按用户要求删掉，不要再加回来。**
 - **响应头的坑**：`sw.js` 加的 COEP 会影响嵌入的第三方页面，所以只在没有 WebGPU、需要多线程时才安装。
@@ -123,7 +127,7 @@ npm test           # 依次跑 test / liked / queue / persist / stems
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
-  - 「拆开听」网页：在用户电脑上的速度、真实歌曲的分离效果、本地文件匹配准不准、三家 AI 说明能不能用（AI 和 Spotify 登录只用模拟接口测过）
+  - 「拆开听」网页：在用户电脑上的速度、真实歌曲的分离效果（特别是军鼓、短镲/长镲、和声）、本地文件匹配准不准、三家 AI 说明能不能用（AI 和 Spotify 登录只用模拟接口测过）
   - 音色乐器分析的效果：分类准不准、乐器写得够不够具体（v0.9.14，测试是模拟接口，没用真实模型听过）
   - 点赞页筛选后能不能正常显示（v0.9.5）
   - 发行日期列的列宽和对齐
