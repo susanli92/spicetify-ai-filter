@@ -5,7 +5,7 @@ const dom = new JSDOM(`<body></body>`, { url: "https://xpui.app.spotify.com/", r
 const w = dom.window; w.indexedDB = globalThis.indexedDB;
 let btn = null, removed = null; const notes = [];
 w.Spicetify = { showNotification: (m)=>notes.push(m), CosmosAsync:{get:async()=>null}, Player:{data:null,addEventListener(){}},
-  Playbar: { Button: class { constructor(l, i, fn) { btn = { l, fn }; } } },
+  Playbar: { Button: class { constructor(l, i, fn) { if (l.includes("清空")) btn = { l, fn }; } } },
   Platform:{ History:{location:{pathname:"/"},listen(){}}, PlaylistAPI:{getContents:async()=>({items:[]}),getEvents:()=>({addListener(){}})},
     PlayerAPI:{ play: async()=>{}, getQueue: async()=>({ queued:[{uri:"spotify:track:a",uid:"1"},{uri:"spotify:track:b",uid:"2"}], nextUp:[{uri:"spotify:track:c"}] }), removeFromQueue: async(x)=>{ removed = x; } } } };
 w.eval(fs.readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8"));
