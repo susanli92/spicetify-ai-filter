@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.29
+// VERSION: 0.9.30
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.29";
+  const VERSION = "0.9.30";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -66,7 +66,7 @@
     tagKnowledgeFallback: true, // 音频都拿不到时，按歌名/艺人/音频数据推测（会标明是推测）
     genreSources: null,         // 风格列表只用哪些来源（null = 全部）
     moodSources: null,
-    showDateColumn: true,       // 歌单列表加「发行日期」列
+    showDateColumn: true,       // 歌单列表和音乐人主页加「发行日期」列
     foldedSecs: {},             // 筛选页里收起的大类 { genre: true, ... }
     showNpInfo: true,           // 播放栏显示 发行日期 · BPM · 能量 + 风格          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
     // 豆包（火山方舟）音色乐器分析
@@ -3795,7 +3795,7 @@
   function renderSettings(body, foot) {
     const src = (k, title, desc) => `<div class="aif-src"><label class="aif-chk"><input type="checkbox" data-s="${k}" ${settings[k] ? "checked" : ""}><b>${title}</b></label><div class="d">${desc}</div></div>`;
     body.innerHTML = `<div class="aif-sec"><span class="aif-lbl">列表和播放栏</span>
-        <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表加「发行日期」列（点表头按发行日期排序：新→旧→旧→新→原顺序）</label>
+        <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表和音乐人主页加「发行日期」列（歌单里点表头，按发行日期排序：新→旧→旧→新→原顺序）</label>
         <label class="aif-chk"><input type="checkbox" data-s="showNpInfo" ${settings.showNpInfo ? "checked" : ""}>播放栏歌名旁显示 发行日期 · BPM · 能量，下方显示风格</label>
         <label class="aif-chk"><input type="checkbox" data-s="showNowBar" ${settings.showNowBar ? "checked" : ""}>播放栏上方显示 AI 标签条（情绪 / 场景 / 风格 / 音色）</label>
       </div>` + diagHtml() + `
@@ -4036,14 +4036,14 @@
       }
     } finally { dateBusy = false; }
   }
-  function rowUri(row) {
+  function rowUri(row, depth = 8) {
     const a = row.querySelector('a[href*="/track/"]');
     const m = a?.getAttribute("href")?.match(/\/track\/([A-Za-z0-9]+)/);
     if (m) return `spotify:track:${m[1]}`;
     try {
       const fk = Object.keys(row).find((k) => k.startsWith("__reactFiber$"));
       let f = fk ? row[fk] : null;
-      for (let d = 0; f && d < 8; d++, f = f.return) {
+      for (let d = 0; f && d < depth; d++, f = f.return) {
         const pr = f.memoizedProps || {};
         const u = pr.uri || pr.item?.uri || pr.track?.uri || pr.value?.item?.uri;
         if (typeof u === "string" && (u.startsWith("spotify:track:") || u.startsWith("spotify:local:"))) return u;
@@ -4054,12 +4054,50 @@
   const fmtDate = (d) => d || "";
   let colsQueued = false;
   function scheduleCols() { if (colsQueued) return; colsQueued = true; (window.requestAnimationFrame || ((f) => setTimeout(f, 16)))(() => { colsQueued = false; try { applyCols(); } catch (e) { WARN("发行日期列出错", e); } }); }
+  // 音乐人主页的「热门」列表：没有表头，只加日期，不能排序（作品列表页 /artist/x/discography 自带日期，不处理）
+  const isArtistPage = () => /^\/artist\/[^/]+\/?$/.test(Platform.History.location?.pathname || "");
+  function clearCols(grid) {
+    if (!grid.hasAttribute("data-aif-grid")) return;
+    grid.removeAttribute("data-aif-grid");
+    grid.querySelectorAll(".aif-col").forEach((el) => el.remove());
+  }
+  function applyArtistCols() {
+    for (const grid of document.querySelectorAll('.main-view-container .main-trackList-indexable, .main-view-container [role="grid"][aria-colcount]')) {
+      if (!settings.showDateColumn || grid.querySelector('[role="columnheader"]:not(.aif-col)')) { clearCols(grid); continue; }
+      let tpl = "";
+      for (const row of grid.querySelectorAll('[role="row"]')) {
+        const cellRow = row.querySelector(".main-trackList-trackListRow") || row.querySelector('div:has(>[role="gridcell"])') || row;
+        const cells = [...cellRow.children].filter((c) => !c.classList.contains("aif-col"));
+        if (cells.length < 3) continue; // 窗口太窄，只剩歌名和时长，放不下
+        const u = rowUri(cellRow, 20);
+        if (!isTrackUri(u)) continue;
+        // 列宽：# | 标题 | 播放次数 | 发行日期 | 时长
+        if (!tpl) {
+          const mids = cells.length - 3;
+          tpl = "[index] var(--index-column-width,16px) [first] minmax(120px,4fr) ";
+          for (let i = 1; i <= mids; i++) tpl += `[var${i}] minmax(80px,2fr) `;
+          tpl += `[var${mids + 1}] minmax(92px,1.2fr) [last] minmax(110px,1fr)`;
+        }
+        const end = cells[cells.length - 1];
+        let c = cellRow.querySelector(":scope > .aif-col");
+        if (!c) { c = document.createElement("div"); c.className = "aif-col"; c.setAttribute("role", "gridcell"); c.title = "发行日期"; }
+        if (c.nextElementSibling !== end) cellRow.insertBefore(c, end);
+        const d = dateOf(u);
+        if (d === null) needDate(u);
+        if (c.textContent !== fmtDate(d)) c.textContent = fmtDate(d);
+      }
+      if (!tpl) { clearCols(grid); continue; }
+      if (grid.style.getPropertyValue("--aif-grid") !== tpl) grid.style.setProperty("--aif-grid", tpl);
+      if (!grid.hasAttribute("data-aif-grid")) grid.setAttribute("data-aif-grid", "1");
+    }
+  }
   function applyCols() {
+    if (isArtistPage()) { applyArtistCols(); return; }
     const uri = currentUri();
     const grid = document.querySelector('.main-view-container .main-trackList-indexable, .main-view-container [role="grid"][aria-colcount]');
     if (!grid) return;
     if (!uri || !settings.showDateColumn) {
-      if (grid.hasAttribute("data-aif-grid")) { grid.removeAttribute("data-aif-grid"); grid.querySelectorAll(".aif-col").forEach((el) => el.remove()); }
+      clearCols(grid);
       return;
     }
     const header = grid.querySelector('.main-trackList-trackListHeaderRow, [role="row"]:has(>[role="columnheader"])');
