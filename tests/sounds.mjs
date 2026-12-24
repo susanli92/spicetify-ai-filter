@@ -20,7 +20,7 @@ console.log("OLD:", JSON.stringify(old));
 assert.deepEqual(old, {
   Drums: ["Drum Machine（808鼓机）", "Hi-Hat（踩镲）"], Bass: ["Synth Bass（合成器贝斯）", "808（808 低音）"],
   Vocal: ["Vocal Chop（人声切片）", "Female Vocal（女声）"],
-  Melody: ["Pluck（清脆电子拨弦）", "Pad（温暖的模拟合成器铺底）", "Strings（弦乐）", "Steel Pan（钢鼓）"] });
+  Melody: ["Pluck（清脆电子拨弦）", "Synth Pad（温暖的模拟合成器铺底）", "Strings（弦乐）", "Steel Pan（钢鼓）"] });
 // 新标签：按 AI 给的角色放，不按乐器名改
 const ct = (instruments, vocal = "") => A.cleanTags({ moods: ["欢快"], instruments, vocal }, "preview");
 const neu = ct({ Drums: ["Tight 808 Kick (紧实底鼓)"], Bass: ["Low Piano（低沉钢琴）"], Vocal: ["空灵女声 (Airy Female Vocal)"], Melody: ["Crisp Electronic Pluck（清脆电子拨弦）", "Warm Pad"] }, "女声");
@@ -38,6 +38,24 @@ assert.equal(hits([P]), "S1,S2"); assert.equal(hits([P, PC]), "S1"); assert.equa
 assert.equal(hits([P, PC, "Melody · Piano（钢琴）"]), "S1,S3");
 console.log("MATCH ok | facets:", A.analyses.get(U).facets.instruments.map((x) => x.join(" ")).join(", "));
 
+// 一个音色含几种乐器，每种下面都能找到；特点不会混进乐器列表；意思一样的写法合并
+const K = (instruments) => { const r = A.finalizeRecord({ uri: "x", name: "x", artists: [], genresBy: {}, aiTags: { instruments } }); return plain(r.instrKeys); };
+const top = (ks) => ks.filter((k) => k.split(" · ").length === 2);
+assert.deepEqual(top(K(["铜管质感合成器"])), ["Melody · Brass（铜管）", "Melody · Synth（合成器）"]);
+assert.deepEqual(K(["铜管质感合成器"]), K(["铜管感合成器"])); assert.deepEqual(K(["铜管感合成器"]), K(["铜管式合成器"]));
+assert.deepEqual(top(K(["柔和铺底"])), ["Melody · Pad（铺底）"]); // 「柔和」不能从「和」拆开
+assert.deepEqual(top(K(["电钢琴", "木吉他", "温和的合成器"])), ["Melody · Electric Piano（电钢琴）", "Melody · Acoustic Guitar（木吉他）", "Melody · Synth（合成器）"]);
+assert.deepEqual(top(K(["柔美"])), ["Melody · Other（其他）"]);
+assert.deepEqual(top(K({ Melody: ["Soft Rhodes Chords（柔和电钢琴和弦）"], Bass: ["Warm Synth Bass（温暖合成贝斯）"] })), ["Bass · Synth Bass（合成贝斯）", "Melody · Electric Piano（电钢琴）", "Melody · Chord（和弦）"]);
+console.log("BASES ok");
+
+// Splice 搜索词
+const Q = (instruments, vocal) => A.soundsOf({ instruments, vocal }).flatMap(([, l]) => [...l].map((o) => A.spliceQuery(o)));
+const sq = plain(Q(["清脆电子拨弦", "弹跳合成器贝斯", "钢琴", "温暖的模拟合成器铺底", "四拍底鼓"], "男声"));
+console.log("SPLICE:", JSON.stringify(sq));
+assert.deepEqual(sq, ["four on the floor Kick", "bouncy Synth Bass", "Male Vocal", "crisp electronic Pluck", "Piano", "warm analog Synth Pad"]);
+assert.deepEqual(plain(Q({ Melody: ["Crisp Electronic Pluck（清脆电子拨弦）", "尺八"] })), ["Crisp Electronic Pluck", ""]);
+
 // 界面
 {
   w.document.querySelector(".aif-btn").click(); await new Promise((r) => setTimeout(r, 300));
@@ -45,6 +63,7 @@ console.log("MATCH ok | facets:", A.analyses.get(U).facets.instruments.map((x) =
   q('[data-tab="filter"]').click(); await new Promise((r) => setTimeout(r, 300));
   const chip = (v) => [...D.querySelectorAll('.aif-chip[data-k="inst"]')].find((c) => c.dataset.v === v);
   assert.equal(D.querySelectorAll(".aif-role").length, 4);
+  assert(![...D.querySelectorAll('.aif-chip[data-k="inst"]')].some((c) => c.dataset.v.split(" · ").length > 2), "没点乐器前只列乐器");
   chip(P).click(); assert.equal(D.querySelectorAll(".aif-detail .aif-chip").length, 2);
   chip(PC).click(); assert(chip(PC).classList.contains("inc"));
   if (process.env.DUMP) fs.writeFileSync(process.env.DUMP, D.documentElement.outerHTML);

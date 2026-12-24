@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.26
+// VERSION: 0.9.27
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.26";
+  const VERSION = "0.9.27";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -902,28 +902,50 @@
       ["Sample", "采样", /sampl|采样/], ["Synth", "合成器", /synth|合成/],
     ]],
   ];
-  const ROLE_GENERIC = { Drums: "Drum Kit（鼓组）", Bass: "Bass（贝斯）", Vocal: "Vocal（人声）", Melody: "Synth（合成器）" };
-  const soundIn = (role, t) => { const d = SOUND_ROLES.find(([r]) => r === role)[3].find(([, , re]) => re.test(t)); return d ? { en: d[0], zh: d[1], base: `${d[0]}（${d[1]}）` } : null; };
-  // base = 大类（筛选用），full = 带特点的完整写法，如 base「Pluck（拨弦）」、full「Crisp Electronic Pluck（清脆电子拨弦）」。
-  // 只有中文的（旧标签）补上大类的英文名，只有英文的补上大类的中文名
+  // 笼统的叫法：同一个音色里已经认出更具体的，就不再算它
+  const SOUND_GENERIC = { "Drum Kit": null, Bass: null, Vocal: null, Guitar: ["Acoustic Guitar", "Electric Guitar"], Piano: ["Electric Piano"] };
+  const soundBase = (d) => `${d[0]}（${d[1]}）`;
+  // 这个写法里含有哪些乐器，按出现先后排。认出一个就从文字里去掉，「电钢琴」不会再算成钢琴，「铜管质感合成器」则铜管和合成器都算
+  function soundsIn(role, text) {
+    const out = [];
+    let t = text.toLowerCase();
+    for (const d of SOUND_ROLES.find(([r]) => r === role)[3]) {
+      const at = t.search(d[2]);
+      if (at < 0) continue;
+      t = t.replace(new RegExp(d[2].source, "g"), (x) => " ".repeat(x.length));
+      out.push({ d, at });
+    }
+    const has = (n) => out.some((o) => o.d[0] === n);
+    return out.filter(({ d }) => !(d[0] in SOUND_GENERIC) || !(SOUND_GENERIC[d[0]] ? SOUND_GENERIC[d[0]].some(has) : out.length > 1))
+      .sort((a, b) => a.at - b.at).map((o) => o.d);
+  }
+  const SOUND_OTHER = "Other（其他）";
+  // bases = 含有的乐器（筛选里只列这些，不带特点），full = 带特点的完整写法，如「Crisp Electronic Pluck（清脆电子拨弦）」。
+  // plain = 英文名是我们按乐器补的，没有带特点。只有中文的（旧标签）补英文名，只有英文的补中文名
   function soundOf(role, raw) {
-    const s = String(raw).replace(/·/g, " ").trim(), d = soundIn(role, s.toLowerCase()) || SOUND_ROLES.map(([r]) => soundIn(r, s.toLowerCase())).filter(Boolean).pop();
+    const s = String(raw).replace(/·/g, " ").trim();
+    let ds = soundsIn(role, s);
+    if (!ds.length) ds = SOUND_ROLES.map(([r]) => soundsIn(r, s)).filter((l) => l.length).pop() || [];
     const cjk = (x) => /[\u4e00-\u9fff]/.test(x);
-    const m = s.match(/^(.+?)\s*[（(]\s*(.+?)\s*[）)]$/);
-    let full = s;
+    const m = s.match(/^(.+?)\s*[（(]\s*(.+?)\s*[）)]$/), en = ds.map((d) => d[0]).join(" ");
+    let full = s, plain = false;
     if (m) full = cjk(m[1]) && !cjk(m[2]) ? `${m[2]}（${m[1]}）` : `${m[1]}（${m[2]}）`;
-    else if (d) full = s.toLowerCase() === d.en.toLowerCase() ? d.base : cjk(s) ? `${d.en}（${s}）` : `${s}（${d.zh}）`;
-    return { base: d?.base || full, full };
+    else if (ds.length) {
+      if (ds.length === 1 && (s === ds[0][1] || s.toLowerCase() === en.toLowerCase())) full = soundBase(ds[0]);
+      else if (cjk(s)) { full = `${en}（${s}）`; plain = true; }
+      else full = `${s}（${ds.map((d) => d[1]).join("")}）`;
+    }
+    return { bases: ds.length ? ds.map(soundBase) : [SOUND_OTHER], full, plain };
   }
   // 旧标签只有乐器名，没有角色：按名称推一个
   function guessRole(t) {
     if (/vocal|voice|人声|男声|女声|童声|歌声|合唱(?!效果)|唱诗|choir|和声|说唱|\brap\b|吟唱|哼唱|beat ?box|口技|vocoder|talk ?box|声码/.test(t)) return "Vocal";
-    if (soundIn("Drums", t)) return "Drums";
+    if (soundsIn("Drums", t).length) return "Drums";
     if (/bass(?!oon)|贝斯|贝司|低音|超低|\b808\b|\bsub\b|reese/.test(t)) return "Bass";
     return "Melody";
   }
   const hasSoundRoles = (tags) => !!tags?.instruments && !Array.isArray(tags.instruments);
-  // 一首歌的音色 -> [[角色, [{ base, full }...]], ...]，只返回有内容的组
+  // 一首歌的音色 -> [[角色, [{ bases, full, plain }...]], ...]，只返回有内容的组
   function soundsOf(tags) {
     if (!tags) return [];
     const by = Object.fromEntries(SOUND_ROLES.map(([r]) => [r, new Map()]));
@@ -932,25 +954,46 @@
       for (const [role] of SOUND_ROLES) for (const x of tags.instruments[role] || []) add(role, x);
     } else {
       for (const raw of tags.instruments || []) {
-        for (const x of String(raw).split(/[\/、,，&+＋；;]|与|和(?!声|弦)/)) if (x.trim()) add(guessRole(x.toLowerCase()), x);
+        for (const x of String(raw).split(/[\/、,，&+＋；;]|与|(?<![柔温平缓饱祥暖谦调])和(?!声|弦|音|谐|缓|煦)/)) if (x.trim()) add(guessRole(x.toLowerCase()), x);
       }
     }
     // 「人声」字段（男声 / 女声 / 说唱…）也算进 Vocal；新标签的 Vocal 组已经有内容就不用补
     if (tags.vocal && !/^无|没有|纯音乐/.test(tags.vocal) && !(hasSoundRoles(tags) && by.Vocal.size)) {
-      for (const x of tags.vocal.split(/[\/、,，|]/)) { const d = soundIn("Vocal", x.toLowerCase()); if (d) by.Vocal.set(d.base, { base: d.base, full: d.base }); }
+      for (const x of tags.vocal.split(/[\/、,，|]/)) { const d = soundsIn("Vocal", x)[0]; if (d) by.Vocal.set(soundBase(d), { bases: [soundBase(d)], full: soundBase(d), plain: false }); }
     }
     return SOUND_ROLES.map(([role]) => {
-      const l = [...by[role].values()];
+      const l = [...by[role].values()], bare = (o) => o.bases.length === 1 && o.full === o.bases[0];
       // 已经有更具体的，就不再列没写特点的同类，也不列笼统的「人声」「贝斯」等
-      return [role, l.filter((o) => o.full !== o.base || !l.some((p) => p !== o && (p.base === o.base || o.base === ROLE_GENERIC[role])))];
+      return [role, l.filter((o) => !bare(o) || !l.some((p) => p !== o && (p.bases.includes(o.bases[0]) || SOUND_GENERIC[o.bases[0].split("（")[0]] === null)))];
     }).filter(([, l]) => l.length);
   }
-  // 筛选用的键带上角色：大类「Melody · Pluck（拨弦）」，带特点的再接一段「 · Crisp Electronic Pluck（清脆电子拨弦）」
-  const instrKeysOf = (tags) => [...new Set(soundsOf(tags).flatMap(([role, l]) => l.flatMap((o) => {
-    const k = `${role} · ${o.base}`;
-    return o.full === o.base ? [k] : [k, `${k} · ${o.full}`];
-  })))];
+  // 旧标签里只差「质感 / 感 / 式」这种字的算同一种，如 铜管质感合成器 = 铜管感合成器 = 铜管式合成器
+  const soundVariant = (o) => (o.plain ? o.full.replace(/（(.+)）$/, (_, z) => `（${z.replace(/质感|风格|般的?|(?<![老旧新])式的?|(?<![性动])感的?(?![性伤觉])|的/g, "") || z}）`) : o.full);
+  // 筛选用的键带上角色：乐器「Melody · Pluck（拨弦）」，含它的具体音色再接一段「 · Crisp Electronic Pluck（清脆电子拨弦）」
+  const instrKeysOf = (tags) => [...new Set(soundsOf(tags).flatMap(([role, l]) => l.flatMap((o) => o.bases.flatMap((b) => [`${role} · ${b}`, `${role} · ${b} · ${soundVariant(o)}`]))))];
   const isSoundDetail = (k) => k.split(" · ").length > 2;
+  // 去 Splice 搜索用的英文词。英文名里没带特点的（多半是旧标签），按对照表把中文特点译过来，不用重新打标签
+  const SOUND_WORDS = [
+    ["清脆", "crisp"], ["明亮", "bright"], ["清亮", "bright"], ["温暖", "warm"], ["暖", "warm"], ["柔和", "soft"], ["柔软", "soft"], ["轻柔", "soft"], ["圆润", "round"],
+    ["厚重", "heavy"], ["厚实", "thick"], ["浑厚", "thick"], ["肥厚", "fat"], ["深沉", "deep"], ["低沉", "deep"], ["重型", "heavy"], ["强劲", "punchy"], ["有力", "punchy"], ["短促", "short"], ["紧实", "tight"], ["紧凑", "tight"],
+    ["干净", "clean"], ["清澈", "clear"], ["空灵", "ethereal"], ["梦幻", "dreamy"], ["缥缈", "airy"], ["飘渺", "airy"], ["气声", "breathy"], ["空气感", "airy"], ["宽广", "wide"], ["宽阔", "wide"], ["氛围", "ambient"],
+    ["失真", "distorted"], ["粗糙", "gritty"], ["颗粒", "gritty"], ["沙哑", "raspy"], ["尖锐", "sharp"], ["刺耳", "harsh"], ["暗黑", "dark"], ["黑暗", "dark"], ["阴暗", "dark"], ["暗", "dark"], ["复古", "retro"], ["老式", "vintage"], ["低保真", "lofi"],
+    ["模拟", "analog"], ["数字", "digital"], ["电子", "electronic"], ["原声", "acoustic"], ["酸性", "acid"], ["金属", "metallic"], ["木质", "wooden"], ["玻璃", "glassy"], ["铜管", "brass"], ["弦乐", "string"],
+    ["弹跳", "bouncy"], ["律动", "groovy"], ["滚动", "rolling"], ["滑音", "glide"], ["脉冲", "pulsing"], ["摇摆", "swing"], ["四拍", "four on the floor"], ["四四拍", "four on the floor"], ["切分", "syncopated"], ["切片", "chopped"], ["上升", "riser"], ["下坠", "downlifter"], ["冲击", "impact"],
+    ["变调", "pitched"], ["叠加", "layered"], ["混响", "reverb"], ["延迟", "delay"], ["侧链", "sidechain"], ["闷", "muted"], ["湿润", "wet"], ["干声", "dry"], ["史诗", "epic"], ["欢快", "happy"], ["忧郁", "sad"], ["激昂", "energetic"], ["迷幻", "psychedelic"], ["合成", "synth"],
+  ];
+  function spliceQuery({ full, plain }) {
+    const m = full.match(/^(.+?)（(.+)）$/);
+    const en = (m ? m[1] : full).replace(/[\u3000-\u9fff\uff00-\uffef]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!plain) return en;
+    const have = en.toLowerCase(), add = [];
+    let rest = m[2];
+    for (const [z, w] of SOUND_WORDS) if (rest.includes(z)) { rest = rest.split(z).join(" "); if (!have.includes(w) && !add.includes(w)) add.push(w); }
+    return [...add.slice(0, 3), en].join(" ").trim();
+  }
+  // Splice 不能嵌进 Spotify，Spotify 又只能把网址交给系统浏览器、每次开新标签页，所以经过中转页 splice/index.html，
+  // 由它让同一个 Splice 标签页跳转。搜索词放在 # 后面
+  const spliceLink = (q) => `https://susanli92.github.io/spicetify-ai-filter/splice/#q=${encodeURIComponent(q)}`;
   const MOOD_SOURCES = [["ai", "AI 听歌"], ["data", "Spotify 音频数据"], ["tags", "平台标签"]];
   function recomputeMoods(r) {
     const sel = Array.isArray(settings.moodSources) && settings.moodSources.length ? settings.moodSources : null;
@@ -1638,7 +1681,7 @@
     const sort = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]);
     return {
       genres: sort(genres), moods: sort(moods), scenes: sort(scenes), tagged,
-      instruments: SOUND_ROLES.flatMap(([role]) => sort(instr).filter(([k]) => k.startsWith(`${role} · `) && !isSoundDetail(k))),
+      instruments: SOUND_ROLES.flatMap(([role]) => ((l) => [...l.filter(([k]) => !k.endsWith(SOUND_OTHER)), ...l.filter(([k]) => k.endsWith(SOUND_OTHER))])(sort(instr).filter(([k]) => k.startsWith(`${role} · `) && !isSoundDetail(k)))),
       soundDetails: sort(instr).filter(([k]) => isSoundDetail(k)),
       keys: [...keys.entries()].sort((a, b) => parseInt(a[0]) - parseInt(b[0]) || a[0].localeCompare(b[0])),
       bpm: [isFinite(bpmMin) ? bpmMin : null, isFinite(bpmMax) ? bpmMax : null],
@@ -2545,6 +2588,10 @@
   .aif-nb-row{display:flex;gap:8px;align-items:flex-start}
   .aif-nb-k{flex:0 0 30px;color:#777;font-size:11px;padding-top:3px}
   .aif-nb-chip.g{background:#ececec;color:#333;font-weight:500}
+  .aif-nb-snd{text-decoration:none;cursor:pointer}
+  .aif-nb-snd i{font-style:normal;color:#999;margin-left:3px}
+  .aif-nb-snd:hover{background:#1ed760;color:#000}
+  .aif-nb-snd:hover i{color:#000}
   .aif-nb-btns{position:absolute;right:8px;top:6px;display:flex;gap:6px}
   .aif-nb-x{color:#888;font-size:16px;line-height:1;padding:2px}
   .aif-nb-x:hover{color:#000}
@@ -2813,7 +2860,7 @@
           return list.length ? fold(`inst-${role}`, `<span class="aif-dot" style="background:${color}"></span>${role}（${zh}）`, "", instSel.filter((k) => k.startsWith(pre)).length,
             `<div class="aif-chips">${list.map(([k, n]) => chip(k, n, instSel.some((x) => x === k || x.startsWith(`${k} · `)) ? "inc" : "", "inst", k.slice(pre.length))).join("")}</div>${list.filter(([k]) => instSel.some((x) => x === k || x.startsWith(`${k} · `))).map(([k]) => {
               const ds = fac.soundDetails.filter(([d]) => d.startsWith(`${k} · `));
-              return ds.length ? `<div class="aif-detail"><span class="aif-note">${esc(k.slice(pre.length))}的特点，不选 = 全都要</span><div class="aif-chips">${ds.map(([d, n]) => chip(d, n, instSel.includes(d) ? "inc" : "", "inst", d.slice(k.length + 3))).join("")}</div></div>` : "";
+              return ds.some(([d]) => d !== `${k} · ${k.slice(pre.length)}`) ? `<div class="aif-detail"><span class="aif-note">含 ${esc(k.slice(pre.length))} 的音色，点选想要的；不选 = 全都要</span><div class="aif-chips">${ds.map(([d, n]) => chip(d, n, instSel.includes(d) ? "inc" : "", "inst", d.slice(k.length + 3))).join("")}</div></div>` : "";
             }).join("")}`, "aif-role") : "";
         }).join("") || '<span class="aif-note">还没有 AI 标签，先去「正在听」批量打标签</span>')}
       ${fold("scene", `场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span>`, fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : "", f.scenes.length, `
@@ -3126,6 +3173,7 @@
   nowBar.className = "aif-nowbar";
   nowBar.title = "点一下打开「正在听」";
   nowBar.addEventListener("click", (e) => {
+    if (e.target.closest("a")) return; // 点音色或风格 = 去 Splice 搜，不打开面板
     if (e.target.closest("[data-x]")) { nowBarHiddenFor = Spicetify.Player?.data?.item?.uri || null; renderNowBar(); notify("这首歌先不显示标签条，换歌后会自动出现。想彻底关掉去「正在听」页取消勾选"); return; }
     if (e.target.closest("[data-fold]")) { settings.nowBarFull = !settings.nowBarFull; saveSettings(); renderNowBar(); return; }
     if (e.target.closest("[data-go]")) { clearTimeout(autoTimer); nowTag.pendingUntil = 0; runNowTag(!!nowTag.tags).catch(() => {}); return; }
@@ -3159,8 +3207,9 @@
       if (settings.nowBarFull) {
         const row = (k, arr, gray) => (arr && arr.length ? `<div class="aif-nb-row"><span class="aif-nb-k">${k}</span><span class="aif-nb-chips">${arr.map((c) => chip(c, gray)).join("")}</span></div>` : "");
         const snd = soundsOf(t);
+        const spliceChip = (label, q) => (q ? `<a class="aif-nb-chip g aif-nb-snd" target="_blank" rel="noopener" href="${esc(spliceLink(q))}" title="在 Splice 搜 ${esc(q)}">${esc(label)}<i>↗</i></a>` : chip(label, true));
         html = `${t.vibe ? `<div class="aif-nb-vibe">“${esc(t.vibe)}”</div>` : ""}
-          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><div class="aif-nb-roles">${snd.map(([role, l]) => `<div class="aif-nb-row"><span class="aif-nb-role">${role}</span><span class="aif-nb-chips">${l.map((o) => chip(o.full, true)).join("")}</span></div>`).join("")}</div></div>` : ""}`;
+          ${row("情绪", t.moods)}${row("场景", t.scenes)}${t.genres?.length ? `<div class="aif-nb-row"><span class="aif-nb-k">风格</span><span class="aif-nb-chips">${t.genres.map((g) => spliceChip(g, g)).join("")}</span></div>` : ""}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><div class="aif-nb-roles">${snd.map(([role, l]) => `<div class="aif-nb-row"><span class="aif-nb-role">${role}</span><span class="aif-nb-chips">${l.map((o) => spliceChip(o.full, spliceQuery(o))).join("")}</span></div>`).join("")}</div></div>` : ""}`;
       } else {
         const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
         html = `${t.vibe ? `<div class="aif-nb-vibe">${esc(t.vibe)}</div>` : ""}<span class="aif-nb-chips">${chips.map((c) => chip(c)).join("")}</span>`;
@@ -4116,6 +4165,6 @@
   }, 1500);
   setTimeout(renderNpInfo, 1500);
 
-  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, cleanTags, soundsOf, tagPrompt: TAG_SYSTEM };
+  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, cleanTags, soundsOf, spliceQuery, tagPrompt: TAG_SYSTEM };
   LOG(`v${VERSION} 已加载`);
 })();
