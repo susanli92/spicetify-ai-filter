@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.22
+// VERSION: 0.9.23
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.22";
+  const VERSION = "0.9.23";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2217,8 +2217,8 @@
     prodInflight.set(uri, p);
     try { return await p; } finally { prodInflight.delete(uri); }
   }
-  // 「拆开听」网页（仓库 stems/ 目录）：只带歌名和分析文字过去，不带音频，也不带任何 Key
-  const STEMS_URL = "https://susanli92.github.io/spicetify-ai-filter/stems/";
+  // 「拆开听」网页（仓库 susanli92/music-stems，# 后面的格式要和那边的 decodeSong 一致）：只带歌名和分析文字过去，不带音频，也不带任何 Key
+  const STEMS_URL = "https://susanli92.github.io/music-stems/";
   function stemsLink(name, artist, analysis, uri) {
     const bytes = new TextEncoder().encode(JSON.stringify({ t: name || "", a: artist || "", u: uri || "", p: String(analysis || "").slice(0, 12000) }));
     let bin = "";

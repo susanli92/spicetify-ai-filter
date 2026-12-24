@@ -1,4 +1,4 @@
-import { decodeSong } from "../stems/dsp.js";
+const decodeSong = (h) => JSON.parse(Buffer.from(h.slice(3), "base64url").toString()); // 和 music-stems 的 dsp.js 同样的格式
 import { JSDOM } from "jsdom";
 import "fake-indexeddb/auto";
 import fs from "fs";
