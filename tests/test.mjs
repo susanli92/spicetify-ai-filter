@@ -167,6 +167,9 @@ try { const t = await w.AIFilter.tagTrack("spotify:track:T21", { force: true });
 global.quotaOut = false;
 w.document.querySelector('[data-tab="filter"]').click(); w.document.querySelector('[data-tab="tag"]').click();
 console.log("NOWBAR roles:", [...w.document.querySelectorAll(".aif-nb-roles > .aif-nb-row")].map(x=>x.querySelector(".aif-nb-role").textContent+"="+x.querySelectorAll(".aif-nb-chip").length).join(" "));
+{ const nb = w.document.querySelector(".aif-nowbar"), l = nb.querySelector("a.aif-nb-snd"); const tab = () => w.document.querySelector(".aif-tab.on")?.dataset.tab;
+  w.document.querySelector('[data-tab="filter"]').click(); l.addEventListener("click", (e) => e.preventDefault()); l.click(); const a1 = tab(); nb.querySelector(".aif-nb-vibe").click();
+  console.log("NOWBAR splice:", l.href, "| click link:", a1, "| click card:", tab()); }
 if (process.env.DUMP) fs.writeFileSync(process.env.DUMP, w.document.head.innerHTML + w.document.querySelector(".aif-nowbar").outerHTML);
 w.AIFilter.settings.openaiKey = "sk-test";
 w.document.querySelector('[data-a="cmp"]').click();

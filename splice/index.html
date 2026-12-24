@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Splice 中转页（请留着）</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#eee;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+  main{max-width:440px;padding:24px}
+  h1{font-size:18px;margin:0 0 8px}
+  p{margin:8px 0;color:#aaa}
+  a{display:inline-block;margin:10px 0;background:#1ed760;color:#000;border-radius:999px;padding:9px 20px;font-weight:700;text-decoration:none}
+  [hidden]{display:none}
+</style>
+<main><h1 id="h"></h1><a id="go" href="#" hidden></a><p id="p"></p></main>
+<script>
+/* 让「AI 歌单筛选」点出来的 Splice 一直用同一个标签页。
+   Spotify 只能把网址交给系统浏览器，每次都会开新标签页，所以先打开这一页：
+   - 已经有一个中转页开着：把搜索词交给它，由它让那个 Splice 标签页跳过去，自己关掉；
+   - 没有：自己留下来当中转页，打开 Splice。
+   搜索词放在 # 后面，不会发给放这个网页的服务器。 */
+const NAME = "aif-splice", $ = (id) => document.getElementById(id);
+const link = (q) => `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}`;
+const q = (new URLSearchParams(location.hash.slice(1)).get("q") || "").trim().slice(0, 200);
+const id = Math.random().toString(36).slice(2), ch = new BroadcastChannel(NAME);
+let win = null, hub = false;
+
+function show(q) {
+  const opened = win && !win.closed;
+  $("h").textContent = opened ? `已在 Splice 标签页搜「${q}」` : `在 Splice 搜「${q}」`;
+  $("go").hidden = opened; $("go").href = link(q); $("go").textContent = "打开 Splice";
+  $("p").textContent = opened
+    ? "请把这一页留着，不用管它。之后在 Spotify 里点音色或风格，都会在同一个 Splice 标签页里显示。"
+    : "浏览器拦住了自动打开。点上面的按钮打开一次，并把这一页留着，之后就都在同一个 Splice 标签页里显示。在地址栏右边允许本站弹出窗口，以后就不用再点按钮。";
+}
+// 同名的标签页已经开着时，window.open 会让它跳转并切过去，不会再开新的
+function openSplice(q) { win = window.open(link(q), NAME) || win; show(q); }
+$("go").onclick = (e) => { e.preventDefault(); win = window.open(e.currentTarget.href, NAME); show(cur); };
+let cur = q;
+
+ch.onmessage = ({ data }) => {
+  if (hub && data.type === "ask") {
+    if (win && !win.closed) { cur = data.q; openSplice(cur); ch.postMessage({ type: "done", to: data.from }); }
+    else { hub = false; window.close(); } // Splice 标签页已经关了，交给新的那一页
+  } else if (data.type === "done" && data.to === id) {
+    clearTimeout(timer);
+    $("h").textContent = "已在 Splice 标签页打开"; $("p").textContent = "这一页可以关掉。";
+    window.close();
+  }
+};
+let timer = 0;
+if (q) {
+  ch.postMessage({ type: "ask", from: id, q });
+  timer = setTimeout(() => { hub = true; openSplice(q); }, 500); // 没有中转页回答，就自己当
+} else { $("h").textContent = "Splice 中转页"; $("p").textContent = "在 Spotify 的「AI 歌单筛选」里点音色或风格，会从这里打开 Splice。"; }
+</script>
+</html>
