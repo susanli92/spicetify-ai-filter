@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.25
+// VERSION: 0.9.26
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.25";
+  const VERSION = "0.9.26";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2529,7 +2529,8 @@
   .aif-detail{margin:6px 0 0 6px;padding-left:8px;border-left:2px solid #3a3a3a}
   .aif-dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
   .aif-role .aif-fh{font-size:12px}
-  .aif-nb-role{color:#777;font-size:11px;padding:3px 0 0 2px}
+  .aif-nb-roles{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .aif-nb-role{flex:0 0 40px;color:#777;font-size:11px;padding-top:3px}
   .aif-sel{display:inline-flex;gap:4px}
   .aif-mini{background:#2a2a2a;border:1px solid #3a3a3a;color:#ddd;border-radius:999px;padding:2px 10px;font-size:11px;cursor:pointer}
   .aif-mini:hover{border-color:#aaa}
@@ -3159,7 +3160,7 @@
         const row = (k, arr, gray) => (arr && arr.length ? `<div class="aif-nb-row"><span class="aif-nb-k">${k}</span><span class="aif-nb-chips">${arr.map((c) => chip(c, gray)).join("")}</span></div>` : "");
         const snd = soundsOf(t);
         html = `${t.vibe ? `<div class="aif-nb-vibe">“${esc(t.vibe)}”</div>` : ""}
-          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><span class="aif-nb-chips">${snd.map(([role, l]) => `<span class="aif-nb-role">${role}</span>${l.map((o) => chip(o.full, true)).join("")}`).join("")}</span></div>` : ""}`;
+          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><div class="aif-nb-roles">${snd.map(([role, l]) => `<div class="aif-nb-row"><span class="aif-nb-role">${role}</span><span class="aif-nb-chips">${l.map((o) => chip(o.full, true)).join("")}</span></div>`).join("")}</div></div>` : ""}`;
       } else {
         const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
         html = `${t.vibe ? `<div class="aif-nb-vibe">${esc(t.vibe)}</div>` : ""}<span class="aif-nb-chips">${chips.map((c) => chip(c)).join("")}</span>`;
