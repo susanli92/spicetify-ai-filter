@@ -2,6 +2,7 @@ import { SR, STEMS, chunkCount, makeChunk, addChunk, rms, loudestWindow, peaks, 
 import * as Lib from "./library.js";
 import * as Sp from "./spotify.js";
 import { PROVIDERS, describeSong } from "./ai.js";
+import { createBook, makeSound, clipRange, cut, bookCat } from "./book.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
@@ -202,6 +203,7 @@ function fold(ids, close) {
 $("fold").onclick = () => fold(GROUPS.map((g) => g[0]), shut.size < GROUPS.length);
 
 function buildTracks() {
+  stars = [];
   const box = $("tracks"); box.querySelectorAll(".group").forEach((g) => g.remove()); $("result").hidden = $("dock").hidden = false;
   for (const [id, name, color, roots] of GROUPS) {
     const head = el("button", { className: "gh", title: "展开或收起" }, el("b", { textContent: name }), el("small"));
@@ -225,10 +227,15 @@ function trackRow(n, depth) {
   const best = el("button", { textContent: "循环", title: "循环它最清楚的 8 秒" });
   best.onclick = () => { item = null; setSolo(n.id); setLoop(loudestWindow(...pcm(n), 8), true); };
   const save = el("button", { textContent: "下载" }); save.onclick = () => download(n);
+  const keep = keepBtn(`${songName}|track|${n.id}`, n.name, () => { // 自己拖了一段循环就存那一段
+    const own = solo === n.id && loop && !item;
+    return { n, cat: GROUPS.find((g) => g[2] === n.color)[0], span: own ? loop : loudestWindow(...pcm(n), 8) };
+  });
+  keep.title = "存进音色本。先拖一段循环，就存那一段；没拖就存最清楚的 8 秒";
   n.desc = el("div");
   const note = n.msg || (n.quiet ? "这段里几乎没有" : n.note);
   n.row = el("div", { className: "r track" }, el("div", { className: "who" }, n.play, el("div", { className: "name" }, el("b", { textContent: n.name }), ...(key ? [el("kbd", { textContent: key, title: `按 ${key} 播放` })] : []), el("small", { textContent: note }))),
-    n.cv, el("div", { className: "ctl" }, el("span", { className: "center" }, vol), n.muteBtn, best, save));
+    n.cv, el("div", { className: "ctl" }, el("span", { className: "center" }, vol), n.muteBtn, best, save, keep));
   for (const x of [n.row, n.desc]) x.style.setProperty("--d", depth); n.row.classList.toggle("quiet", n.quiet);
   return n.row;
 }
@@ -242,7 +249,7 @@ function soundList() {
 // 每种音色占一行，写在它那一轨下面；时间轴上标出它出现的地方。没有单独的轨的，放在自己那一组里
 let icons = []; // [按钮, 音色]
 function renderSounds() {
-  icons = []; lanes = all().map((n) => ({ cv: n.cv, pk: n.peaks, color: n.color }));
+  icons = []; stars = stars.filter(([b]) => b.dataset.track); lanes = all().map((n) => ({ cv: n.cv, pk: n.peaks, color: n.color }));
   for (const [id] of GROUPS) $(`g-${id}`).querySelector(".rest").replaceChildren();
   for (const n of all()) n.desc.replaceChildren();
   const heard = new Map(), sound = (n) => { if (!heard.has(n)) { const [l, r] = pcm(n); heard.set(n, [l, r, rms(l, r)]); } return heard.get(n); };
@@ -266,7 +273,8 @@ function renderSounds() {
       lanes.push({ cv, pk: n.peaks, color, spans: x.spans }); mid.append(cv);
     }
     if (x.listen) mid.append(el("p", { textContent: x.listen }));
-    const row = el("div", { className: "r snd" }, el("div", { className: "who" }, b, el("div", { className: "name" }, el("b", { textContent: x.name }), el("small", { textContent: x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}` : "" }))), mid, el("div", { className: "ctl" }, ...findSamples(x.name)));
+    const keep = keepBtn(`${songName}|${x.cat}|${x.name}`, x.name, () => ({ n, cat: bookCat(g, `${x.cat} ${x.name}`), note: x.listen, span: item === x && loop ? loop : x.end ? [x.start, x.end] : loudestWindow(...pcm(n), 8) }));
+    const row = el("div", { className: "r snd" }, el("div", { className: "who" }, b, el("div", { className: "name" }, el("b", { textContent: x.name }), ...(x.pick ? [el("span", { className: "pick", textContent: "值得记", title: "AI 觉得这首歌里最有特点的音色" })] : []), el("small", { textContent: x.end ? `${fmt(offset + x.start)} 到 ${fmt(offset + x.end)}` : "" }))), mid, el("div", { className: "ctl" }, keep, ...splice(sampleQuery(x.name))));
     (own ? n.desc : $(`g-${g}`).querySelector(".rest")).append(row);
     inGroup[g].push(x); if (!own) loose[g] = n.name;
   }
@@ -289,10 +297,48 @@ function renderSounds() {
 }
 
 // Splice 没有让网页直接用的接口（官方 MCP 不允许跨站请求），所以带着英文名打开它的搜索页，在那边试听
-function findSamples(name) {
-  const q = sampleQuery(name);
-  return q ? [el("a", { className: "find", target: "splice", rel: "noopener", textContent: "Splice 找类似 ↗", title: `在 Splice 搜 ${q}`, href: `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}` })] : [];
+function splice(q, text = "Splice 找类似 ↗") {
+  return q ? [el("a", { className: "find", target: "splice", rel: "noopener", textContent: text, title: `在 Splice 搜 ${q}`, href: `https://splice.com/sounds/search/samples?filepath=${encodeURIComponent(q)}` })] : [];
 }
+
+/* ---------- 音色本 ---------- */
+let stars = [], toastTimer = 0; // stars：收藏按钮 [按钮, 这条音色的标识]
+function toast(text, action) {
+  const box = $("toast"); clearTimeout(toastTimer); box.replaceChildren(text); box.hidden = false;
+  if (action) { const b = el("button", { textContent: action[0] }); b.onclick = () => { box.hidden = true; action[1](); }; box.append(b); }
+  toastTimer = setTimeout(() => { box.hidden = true; }, action ? 8000 : 4000);
+}
+const book = createBook({
+  $, el, fmt, wave, splice, toast, changed: () => stars.forEach(paintStar),
+  cats: [...GROUPS.slice(0, 4), ["pluck", "Pluck", "#7fd18a"], ...GROUPS.slice(4)].map((g) => g.slice(0, 3)),
+  getCtx: () => (ctx ||= new AudioContext({ sampleRate: SR })),
+});
+function paintStar([b, src]) { const on = !!book.find(src); b.textContent = !on ? "收藏" : b.dataset.track ? "已存" : "已收藏"; b.setAttribute("aria-pressed", on); b.setAttribute("aria-label", `${on ? "已收藏，点一下移除" : "收藏"}：${b.dataset.what}`); }
+// what() 说明要存哪一轨、哪几秒
+function keepBtn(src, name, what) {
+  const b = el("button", { title: "存进音色本" }); b.dataset.what = name; if (src.includes("|track|")) b.dataset.track = "1";
+  b.onclick = async () => {
+    const old = book.find(src); if (old) return book.remove(old);
+    b.disabled = true;
+    try {
+      const { n, cat, note, span } = what(), [l, r] = pcm(n), at = clipRange(l, r, span), inSong = at.map((t) => t + offset);
+      await book.add(makeSound({ src, name, cat, note, song: songName, at: inSong[0], track: n.id, solo: cut(l, r, at), full: cut(mix.L, mix.R, inSong) }));
+      toast(`已存进音色本：${name}`, ["去看看", () => showBook(true)]);
+    } catch (e) { toast(e?.name === "QuotaExceededError" ? "没存成，硬盘空间不够了" : "没存成，再试一次"); }
+    b.disabled = false;
+  };
+  stars.push([b, src]); paintStar(stars.at(-1)); return b;
+}
+const inBook = () => document.body.classList.contains("inbook");
+function showBook(on) {
+  if (on === inBook()) return;
+  if (on) { audio.pause(); if (playing) stop(); } else book.stop();
+  document.body.classList.toggle("inbook", on); $("bookView").hidden = !on;
+  $("tabBook").setAttribute("aria-pressed", on); $("tabSong").setAttribute("aria-pressed", !on);
+  if (on) { book.render(); scrollTo(0, 0); } else { draw(); if (mix && !stems) drawPick(); }
+}
+$("tabBook").onclick = () => showBook(true); $("tabSong").onclick = () => showBook(false);
+book.load().catch(() => toast("音色本打不开，刷新网页再试"));
 
 /* ---------- AI 听整首，写说明 ---------- */
 const AI_MAX = 14 * 60; // Gemini 一次最多 20 MB，128 kbps 的 MP3 大约能放 14 分钟
@@ -564,6 +610,7 @@ $("all").onclick = () => { for (const n of all()) n.mute = false; if (item) { it
 $("unloop").onclick = () => { const p = now(); item = null; setLoop(null); seek(p); };
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range")) return;
+  if (inBook()) { if (e.code === "Space" && e.target.tagName !== "BUTTON") { e.preventDefault(); book.space(); } return; }
   if (!stems) { if (e.code === "Space" && cur && e.target.tagName !== "BUTTON") { e.preventDefault(); toggleSong(cur); } return; }
   if (e.code === "Space") { e.preventDefault(); $("play").click(); }
   else if (e.key >= "1" && e.key <= "6") playTrack(KEYS[e.key - 1]);
@@ -771,7 +818,7 @@ $("next").onclick = () => skip(1);
 $("miniOpen").onclick = () => cur && analyze(cur);
 // 一个音量管原曲和拆开的各轨
 function setVolume(v) {
-  volume = v; audio.volume = v * v; // 平方更接近耳朵感觉到的大小
+  volume = v; book.volume(v * v); audio.volume = v * v; // 平方更接近耳朵感觉到的大小
   if (chain) chain.out.gain.setTargetAtTime(v * v, ctx.currentTime, 0.015);
   for (const n of document.querySelectorAll(".volume")) n.value = v;
 }
@@ -834,7 +881,7 @@ $("copyRedir").onclick = () => navigator.clipboard.writeText(Sp.redirectUri()).t
 $("spLogin").onclick = () => { const id = $("cid").value.trim(); if (/^[0-9a-f]{32}$/i.test(id)) Sp.login(id); else { $("cid").focus(); showErr("Client ID 应该是 32 位的字母和数字"); } };
 $("spOut").onclick = () => { Sp.disconnect(); spUi(); };
 
-addEventListener("resize", () => { if (mix) drawPick(); draw(); });
+addEventListener("resize", () => { if (mix) drawPick(); draw(); if (inBook()) book.paint(); });
 
 /* ---------- AI 设置 ---------- */
 const store = JSON.parse(localStorage["stems:ai"] || "{}");
