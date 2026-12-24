@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.27
+// VERSION: 0.9.28
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.27";
+  const VERSION = "0.9.28";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2588,10 +2588,10 @@
   .aif-nb-row{display:flex;gap:8px;align-items:flex-start}
   .aif-nb-k{flex:0 0 30px;color:#777;font-size:11px;padding-top:3px}
   .aif-nb-chip.g{background:#ececec;color:#333;font-weight:500}
-  .aif-nb-snd{text-decoration:none;cursor:pointer}
-  .aif-nb-snd i{font-style:normal;color:#999;margin-left:3px}
-  .aif-nb-snd:hover{background:#1ed760;color:#000}
-  .aif-nb-snd:hover i{color:#000}
+  .aif-snd{text-decoration:none;cursor:pointer}
+  .aif-snd i{font-style:normal;color:#999;margin-left:3px}
+  .aif-snd:hover{background:#1ed760;color:#000}
+  .aif-snd:hover i{color:#000}
   .aif-nb-btns{position:absolute;right:8px;top:6px;display:flex;gap:6px}
   .aif-nb-x{color:#888;font-size:16px;line-height:1;padding:2px}
   .aif-nb-x:hover{color:#000}
@@ -3125,6 +3125,10 @@
   const prodState = { uri: null, busy: false, step: "", error: "", result: null };
   let tagJob = null; // { cancelled, done, total }
 
+  // 点了去 Splice 搜的音色 / 风格；没有英文搜索词就只显示，不能点
+  const spliceTag = (label, q, cls) => (q
+    ? `<a class="${cls} aif-snd" target="_blank" rel="noopener" href="${esc(spliceLink(q))}" title="在 Splice 搜 ${esc(q)}">${esc(label)}<i>↗</i></a>`
+    : `<span class="${cls}">${esc(label)}</span>`);
   function tagCard(tags) {
     if (!tags) return "";
     const chips = (arr, cls = "") => (arr || []).map((t) => `<span class="aif-chip ${cls}">${esc(t)}</span>`).join("");
@@ -3132,8 +3136,8 @@
       ${tags.vibe ? `<p class="aif-vibe">“${esc(tags.vibe)}”</p>` : ""}
       ${tags.moods?.length ? `<div class="aif-lbl">情绪</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.moods, "inc")}</div>` : ""}
       ${tags.scenes?.length ? `<div class="aif-lbl">场景</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.scenes, "inc")}</div>` : ""}
-      ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
-      ${(() => { const snd = soundsOf(tags); return snd.length ? `<div class="aif-lbl">音色 / 乐器</div>${snd.map(([role, l]) => `<div class="aif-sgroup"><span class="aif-sgname">${role}</span><div class="aif-chips">${chips(l.map((o) => o.full))}</div></div>`).join("")}` : ""; })()}
+      ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${tags.genres.map((g) => spliceTag(g, g, "aif-chip")).join("")}</div>` : ""}
+      ${(() => { const snd = soundsOf(tags); return snd.length ? `<div class="aif-lbl">音色 / 乐器</div>${snd.map(([role, l]) => `<div class="aif-sgroup"><span class="aif-sgname">${role}</span><div class="aif-chips">${l.map((o) => spliceTag(o.full, spliceQuery(o), "aif-chip")).join("")}</div></div>`).join("")}` : ""; })()}
       <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || "", tags.by || ""].filter(Boolean).join(" · "))}
         ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}
         ${tags.matched ? `<br>本地歌曲，借用了 Spotify 上「${esc(tags.matched.name)} — ${esc(tags.matched.artists)}」的试听片段` : ""}</p>`;
@@ -3207,7 +3211,7 @@
       if (settings.nowBarFull) {
         const row = (k, arr, gray) => (arr && arr.length ? `<div class="aif-nb-row"><span class="aif-nb-k">${k}</span><span class="aif-nb-chips">${arr.map((c) => chip(c, gray)).join("")}</span></div>` : "");
         const snd = soundsOf(t);
-        const spliceChip = (label, q) => (q ? `<a class="aif-nb-chip g aif-nb-snd" target="_blank" rel="noopener" href="${esc(spliceLink(q))}" title="在 Splice 搜 ${esc(q)}">${esc(label)}<i>↗</i></a>` : chip(label, true));
+        const spliceChip = (label, q) => spliceTag(label, q, "aif-nb-chip g");
         html = `${t.vibe ? `<div class="aif-nb-vibe">“${esc(t.vibe)}”</div>` : ""}
           ${row("情绪", t.moods)}${row("场景", t.scenes)}${t.genres?.length ? `<div class="aif-nb-row"><span class="aif-nb-k">风格</span><span class="aif-nb-chips">${t.genres.map((g) => spliceChip(g, g)).join("")}</span></div>` : ""}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><div class="aif-nb-roles">${snd.map(([role, l]) => `<div class="aif-nb-row"><span class="aif-nb-role">${role}</span><span class="aif-nb-chips">${l.map((o) => spliceChip(o.full, spliceQuery(o))).join("")}</span></div>`).join("")}</div></div>` : ""}`;
       } else {
