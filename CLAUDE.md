@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.29
+## 当前版本：v0.9.30
 
 ## 文件
 
@@ -55,6 +55,7 @@
   - 右下角有「清空播放队列」按钮，和「AI 推荐」按钮（星星图标，v0.9.24）：直接打开推荐页，再点一次关闭。
   - 右下角「把正在听的歌移到歌单最顶」按钮（向上箭头，v0.9.29，`moveNowToTop()`）：真的改歌单顺序，用 `PlaylistAPI.move(uri, [{uid, uri}], { before: "start" })`。先认播放来源的歌单，那里没有才看当前打开的歌单；同一首歌出现几次时按 `uid` 认正在放的那一行。点赞页不能移动，只给提示。
 - **歌单列表「发行日期」列**：点表头排序，依次是 新→旧、旧→新、原顺序。点 Spotify 自己的表头会取消日期排序。
+- **音乐人主页「热门」列表也显示发行日期**（v0.9.30，`applyArtistCols()`）：在播放次数和时长之间，跟歌单列共用设置里的开关。那里没有表头，所以只显示、不能排序。作品列表页（`/artist/x/discography`）不处理。页面结构是照 Spotify 网页版核对的（`role=row` > `[data-testid=tracklist-row]` > `gridcell`），桌面版认不出链接时从 React 数据里找歌曲地址。
 - **设置页的「卡顿诊断」**：记录慢操作、卡死前在做什么、Spotify 实际调用了哪些读歌单接口，可「复制诊断信息」。
 
 ## 关键技术点
@@ -121,7 +122,7 @@
 ```
 cd tests
 npm install        # 第一次需要（jsdom、fake-indexeddb）
-npm test           # 依次跑 sounds / test / liked / queue / top / rec / persist
+npm test           # 依次跑 sounds / test / liked / queue / top / rec / artist / persist
 ```
 
 - `sounds.mjs`：音色角色分组、特点、筛选、收起（断言式，几秒跑完）。
@@ -130,6 +131,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / rec / persi
 - `queue.mjs`：清空播放队列按钮。
 - `top.mjs`：把正在听的歌移到歌单最顶（断言式）。
 - `rec.mjs`：播放栏「AI 推荐」按钮、默认当前歌曲、发行年份滑块、不够时继续往外找。
+- `artist.mjs`：音乐人主页的发行日期（断言式）。
 - `persist.mjs`：localStorage 被清空后，设置能从 IndexedDB 恢复。
 - 测试只看输出里的关键行（AI view、INST view、COL…、NP:、LOCALTAG…），不是断言式测试。改完后对比这些行有没有变化。
 - 模拟 `Player.addEventListener` 时要支持注册多个监听器，插件注册了不止一个 `songchange`。
@@ -142,7 +144,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / rec / persi
   - 点音色、风格去 Splice，在用户的浏览器里是不是真的一直用同一个标签页（v0.9.27）
   - 音色乐器分析的效果：分类准不准、乐器写得够不够具体（v0.9.14，测试是模拟接口，没用真实模型听过）
   - 点赞页筛选后能不能正常显示（v0.9.5）
-  - 发行日期列的列宽和对齐
+  - 发行日期列的列宽和对齐；音乐人主页的发行日期在桌面版里能不能正常显示（v0.9.30，只在网页版上核对过）
   - 默认 2026 年时推荐出来的歌够不够多、像不像（v0.9.24，测试是模拟电台）
   - 播放栏信息的位置（v0.9.4）
   - 放本地歌时还卡不卡（v0.9.2）
