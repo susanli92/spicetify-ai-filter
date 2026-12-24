@@ -167,7 +167,7 @@ try { const t = await w.AIFilter.tagTrack("spotify:track:T21", { force: true });
 global.quotaOut = false;
 w.document.querySelector('[data-tab="filter"]').click(); w.document.querySelector('[data-tab="tag"]').click();
 console.log("NOWBAR roles:", [...w.document.querySelectorAll(".aif-nb-roles > .aif-nb-row")].map(x=>x.querySelector(".aif-nb-role").textContent+"="+x.querySelectorAll(".aif-nb-chip").length).join(" "));
-{ const nb = w.document.querySelector(".aif-nowbar"), l = nb.querySelector("a.aif-nb-snd"); const tab = () => w.document.querySelector(".aif-tab.on")?.dataset.tab;
+{ const nb = w.document.querySelector(".aif-nowbar"), l = nb.querySelector("a.aif-snd"); const tab = () => w.document.querySelector(".aif-tab.on")?.dataset.tab;
   w.document.querySelector('[data-tab="filter"]').click(); l.addEventListener("click", (e) => e.preventDefault()); l.click(); const a1 = tab(); nb.querySelector(".aif-nb-vibe").click();
   console.log("NOWBAR splice:", l.href, "| click link:", a1, "| click card:", tab()); }
 if (process.env.DUMP) fs.writeFileSync(process.env.DUMP, w.document.head.innerHTML + w.document.querySelector(".aif-nowbar").outerHTML);
@@ -179,6 +179,8 @@ w.document.querySelector('[data-a="mrun"]').click();
 for (let i=0;i<40 && w.document.querySelector('[data-a="mrun"]')?.disabled;i++) await new Promise(r=>setTimeout(r,200));
 console.log("CMP cards:", [...w.document.querySelectorAll(".aif-mcard")].map(c=>c.querySelector(".aif-mtitle").textContent+" => "+c.querySelector(".aif-note").textContent).join("\n   "));
 w.document.querySelector('[data-use="t22-high"]').click();
+console.log("CMP splice:", [...w.document.querySelectorAll(".aif-mcard a.aif-snd")].map(a=>decodeURIComponent(a.hash)).join(" "));
+if (process.env.DUMP) fs.writeFileSync(process.env.DUMP+".cmp", w.document.head.innerHTML + w.document.querySelector(".aif-modal").outerHTML);
 console.log("CMP ess card:", [...w.document.querySelectorAll(".aif-mcard")].find(c=>c.textContent.includes("Essentia"))?.textContent.replace(/\s+/g," ").slice(0,200));
 console.log("OA calls:", oaCalls, "| card:", [...w.document.querySelectorAll(".aif-mcard")].find(c=>c.textContent.includes("Astra"))?.querySelector(".aif-vibe")?.textContent);
 w.document.querySelector('[data-use="oa-astra-low"]').click();
