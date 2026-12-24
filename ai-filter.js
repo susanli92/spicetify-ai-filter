@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.24
+// VERSION: 0.9.25
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.24";
+  const VERSION = "0.9.25";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -67,6 +67,7 @@
     genreSources: null,         // 风格列表只用哪些来源（null = 全部）
     moodSources: null,
     showDateColumn: true,       // 歌单列表加「发行日期」列
+    foldedSecs: {},             // 筛选页里收起的大类 { genre: true, ... }
     showNpInfo: true,           // 播放栏显示 发行日期 · BPM · 能量 + 风格          // 情绪列表只用哪些来源：ai / data / tags（null = 全部）
     // 豆包（火山方舟）音色乐器分析
     doubaoKey: "",
@@ -866,29 +867,90 @@
     r.genres = [...tagSet.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 12);
   }
 
-  // 音色/乐器归类：AI 写法五花八门，按关键词归到大类；归不进去的保留原词
-  const INSTR_GROUPS = [
-    ["钢琴", ["钢琴", "piano"]], ["电钢琴", ["电钢", "rhodes", "wurli"]], ["风琴", ["风琴", "organ"]],
-    ["木吉他", ["木吉他", "原声吉他", "民谣吉他", "古典吉他", "acoustic guitar"]], ["电吉他", ["电吉他", "失真吉他", "electric guitar"]],
-    ["贝斯", ["贝斯", "bass", "低音"]], ["808", ["808"]],
-    ["合成器", ["合成", "synth", "琶音", "pad", "铺底", "lead", "主音"]],
-    ["弦乐", ["弦乐", "提琴", "string"]], ["管乐", ["萨克斯", "小号", "长号", "圆号", "长笛", "单簧管", "管乐", "铜管", "brass", "sax"]],
-    ["鼓组", ["鼓", "drum", "kick", "踩镲", "镲", "hi-hat", "hihat", "clap", "拍手"]],
-    ["打击乐", ["打击", "沙锤", "康加", "铃鼓", "牛铃", "percussion"]],
-    ["人声切片", ["人声切片", "切片人声", "vocal chop"]], ["采样", ["采样", "sample"]],
-    ["音效 / 氛围", ["音效", "环境声", "白噪", "噪音", "fx", "riser", "氛围"]],
-    ["民族乐器", ["古筝", "二胡", "琵琶", "笛子", "箫", "扬琴", "西塔", "sitar", "koto", "卡林巴", "kalimba"]],
+  // 音色/乐器：按编曲角色分四组。每项是 [英文名, 中文名, 匹配写法]，越具体的越靠前，最后是笼统的
+  const SOUND_ROLES = [
+    ["Drums", "鼓与打击乐", "#c94a63", [
+      ["Kick", "底鼓", /kick|底鼓|踢鼓|大鼓|低音鼓|bass drum/], ["Snare", "军鼓", /snare|军鼓/], ["Rimshot", "鼓边", /rim ?shot|鼓边/],
+      ["Clap", "拍手", /clap|拍手|掌声/], ["Snap", "响指", /\bsnaps?\b|响指/], ["Hi-Hat", "踩镲", /hi-? ?hat|踩镲|闭镲|开镲/],
+      ["Cymbal", "镲片", /cymbal|crash|\bride\b|镲/], ["Shaker", "沙锤", /shaker|沙锤|沙槌/], ["Tambourine", "铃鼓", /tambourine|铃鼓/],
+      ["Cowbell", "牛铃", /cowbell|牛铃/], ["Tom", "通鼓", /\btoms?\b|通鼓|嗵鼓/], ["Conga", "康加鼓", /conga|康加/], ["Bongo", "邦戈鼓", /bongo|邦戈/],
+      ["Breakbeat", "碎拍", /break ?beat|\bbreaks?\b|碎拍/], ["Percussion", "打击乐", /percussi|打击乐|手鼓|djembe|木鱼/],
+      ["Drum Machine", "鼓机", /drum machine|鼓机|电子鼓|\b[89]0[89]\b.*(drum|鼓)|\b909\b/], ["Drum Kit", "鼓组", /(?<!steel |hang |钢)(drum|鼓)|\bbeats?\b|节拍/],
+    ]],
+    ["Bass", "贝斯", "#8b5fd6", [
+      ["Sub Bass", "超低音", /\bsub|超低/], ["Reese Bass", "Reese 贝斯", /reese/], ["808", "808 低音", /808/], ["Acid Bass", "酸性贝斯", /acid|303|酸性/],
+      ["Slap Bass", "击勾弦贝斯", /slap|击勾弦|击弦/], ["Double Bass", "低音提琴", /double bass|upright|低音提琴|原声贝/],
+      ["Electric Bass", "电贝斯", /electric bass|bass guitar|电贝|低音吉他/], ["Synth Bass", "合成贝斯", /synth|合成|moog/], ["Bass", "贝斯", /bass(?!oon)|贝斯|贝司|低音/],
+    ]],
+    ["Vocal", "人声", "#4f7fd9", [
+      ["Vocal Chop", "人声切片", /chop|切片|采样|sample/], ["Choir", "合唱", /choir|合唱|唱诗/], ["Harmony", "和声", /harmon|和声|叠录|叠唱/],
+      ["Rap", "说唱", /\brap|说唱/], ["Vocoder", "声码器", /vocoder|talk ?box|声码/], ["Spoken Word", "念白", /spoken|念白|独白|说话/],
+      ["Beatbox", "口技", /beat ?box|口技/], ["Child Vocal", "童声", /child|kid|童声/], ["Female Vocal", "女声", /female|女/], ["Male Vocal", "男声", /\bmale|男/],
+      ["Vocal", "人声", /vocal|voice|人声|歌声|演唱|吟唱|哼唱/],
+    ]],
+    ["Melody", "旋律与和声", "#5fb878", [
+      ["Electric Piano", "电钢琴", /electric piano|\be-?piano|rhodes|wurli|电钢/], ["Piano", "钢琴", /piano|钢琴/], ["Accordion", "手风琴", /accordion|手风琴/],
+      ["Organ", "风琴", /\borgans?\b|风琴/], ["Harpsichord", "羽管键琴", /harpsichord|羽管键琴|大键琴/], ["Clavinet", "击弦古钢琴", /clavinet|\bclav\b/],
+      ["Acoustic Guitar", "木吉他", /acoustic guitar|nylon|木吉他|原声吉他|民谣吉他|古典吉他|尼龙/], ["Electric Guitar", "电吉他", /electric guitar|电吉他|失真吉他/], ["Guitar", "吉他", /guitar|吉他/],
+      ["Kalimba", "卡林巴", /kalimba|卡林巴|拇指琴/], ["Marimba", "马林巴", /marimba|xylophone|马林巴|木琴/], ["Vibraphone", "颤音琴", /vibraphone|颤音琴/], ["Steel Pan", "钢鼓", /steel ?(pan|drum)|hang ?drum|钢鼓|手碟/],
+      ["Harmonica", "口琴", /harmonica|口琴/], ["Harp", "竖琴", /\bharp\b|竖琴/], ["Sitar", "西塔琴", /sitar|西塔/], ["Guzheng", "古筝", /guzheng|古筝/], ["Erhu", "二胡", /erhu|二胡/],
+      ["Pipa", "琵琶", /\bpipa\b|琵琶/], ["Koto", "日本筝", /\bkoto\b|日本筝/],
+      ["Saxophone", "萨克斯", /\bsax|萨克斯/], ["Flute", "长笛", /flute|笛|箫/], ["Brass", "铜管", /brass|trumpet|trombone|\bhorns?\b|铜管|小号|长号|圆号/], ["Woodwind", "木管", /woodwind|clarinet|oboe|bassoon|木管|单簧|双簧|管乐/],
+      ["Bell", "铃音", /bell|glocken|music box|铃|钟琴|八音盒/], ["Pluck", "拨弦", /pluck|拨弦|拨奏/], ["Strings", "弦乐", /string|violin|cello|viola|弦乐|提琴/],
+      ["FX", "音效", /\bfx\b|riser|sweep|impact|noise|field record|音效|环境声|环境音|白噪|噪音|噪声/], ["Pad", "铺底", /\bpads?\b|drone|ambien|铺底|氛围/],
+      ["Arp", "琶音", /\barp|琶音/], ["Lead", "主音", /\bleads?\b|主音|主旋律/], ["Stab", "短促和弦", /\bstabs?\b|短促和弦/], ["Chord", "和弦", /chord|和弦/],
+      ["Sample", "采样", /sampl|采样/], ["Synth", "合成器", /synth|合成/],
+    ]],
   ];
-  function instrKeysOf(list) {
-    const out = new Set();
-    for (const raw of list || []) {
-      const t = String(raw).toLowerCase();
-      let hit = false;
-      for (const [g, kws] of INSTR_GROUPS) if (kws.some((k) => t.includes(k))) { out.add(g); hit = true; }
-      if (!hit && t.trim()) out.add(String(raw).trim());
-    }
-    return [...out];
+  const ROLE_GENERIC = { Drums: "Drum Kit（鼓组）", Bass: "Bass（贝斯）", Vocal: "Vocal（人声）", Melody: "Synth（合成器）" };
+  const soundIn = (role, t) => { const d = SOUND_ROLES.find(([r]) => r === role)[3].find(([, , re]) => re.test(t)); return d ? { en: d[0], zh: d[1], base: `${d[0]}（${d[1]}）` } : null; };
+  // base = 大类（筛选用），full = 带特点的完整写法，如 base「Pluck（拨弦）」、full「Crisp Electronic Pluck（清脆电子拨弦）」。
+  // 只有中文的（旧标签）补上大类的英文名，只有英文的补上大类的中文名
+  function soundOf(role, raw) {
+    const s = String(raw).replace(/·/g, " ").trim(), d = soundIn(role, s.toLowerCase()) || SOUND_ROLES.map(([r]) => soundIn(r, s.toLowerCase())).filter(Boolean).pop();
+    const cjk = (x) => /[\u4e00-\u9fff]/.test(x);
+    const m = s.match(/^(.+?)\s*[（(]\s*(.+?)\s*[）)]$/);
+    let full = s;
+    if (m) full = cjk(m[1]) && !cjk(m[2]) ? `${m[2]}（${m[1]}）` : `${m[1]}（${m[2]}）`;
+    else if (d) full = s.toLowerCase() === d.en.toLowerCase() ? d.base : cjk(s) ? `${d.en}（${s}）` : `${s}（${d.zh}）`;
+    return { base: d?.base || full, full };
   }
+  // 旧标签只有乐器名，没有角色：按名称推一个
+  function guessRole(t) {
+    if (/vocal|voice|人声|男声|女声|童声|歌声|合唱(?!效果)|唱诗|choir|和声|说唱|\brap\b|吟唱|哼唱|beat ?box|口技|vocoder|talk ?box|声码/.test(t)) return "Vocal";
+    if (soundIn("Drums", t)) return "Drums";
+    if (/bass(?!oon)|贝斯|贝司|低音|超低|\b808\b|\bsub\b|reese/.test(t)) return "Bass";
+    return "Melody";
+  }
+  const hasSoundRoles = (tags) => !!tags?.instruments && !Array.isArray(tags.instruments);
+  // 一首歌的音色 -> [[角色, [{ base, full }...]], ...]，只返回有内容的组
+  function soundsOf(tags) {
+    if (!tags) return [];
+    const by = Object.fromEntries(SOUND_ROLES.map(([r]) => [r, new Map()]));
+    const add = (role, x) => { const o = soundOf(role, x); by[role].set(o.full, o); };
+    if (hasSoundRoles(tags)) {
+      for (const [role] of SOUND_ROLES) for (const x of tags.instruments[role] || []) add(role, x);
+    } else {
+      for (const raw of tags.instruments || []) {
+        for (const x of String(raw).split(/[\/、,，&+＋；;]|与|和(?!声|弦)/)) if (x.trim()) add(guessRole(x.toLowerCase()), x);
+      }
+    }
+    // 「人声」字段（男声 / 女声 / 说唱…）也算进 Vocal；新标签的 Vocal 组已经有内容就不用补
+    if (tags.vocal && !/^无|没有|纯音乐/.test(tags.vocal) && !(hasSoundRoles(tags) && by.Vocal.size)) {
+      for (const x of tags.vocal.split(/[\/、,，|]/)) { const d = soundIn("Vocal", x.toLowerCase()); if (d) by.Vocal.set(d.base, { base: d.base, full: d.base }); }
+    }
+    return SOUND_ROLES.map(([role]) => {
+      const l = [...by[role].values()];
+      // 已经有更具体的，就不再列没写特点的同类，也不列笼统的「人声」「贝斯」等
+      return [role, l.filter((o) => o.full !== o.base || !l.some((p) => p !== o && (p.base === o.base || o.base === ROLE_GENERIC[role])))];
+    }).filter(([, l]) => l.length);
+  }
+  // 筛选用的键带上角色：大类「Melody · Pluck（拨弦）」，带特点的再接一段「 · Crisp Electronic Pluck（清脆电子拨弦）」
+  const instrKeysOf = (tags) => [...new Set(soundsOf(tags).flatMap(([role, l]) => l.flatMap((o) => {
+    const k = `${role} · ${o.base}`;
+    return o.full === o.base ? [k] : [k, `${k} · ${o.full}`];
+  })))];
+  const isSoundDetail = (k) => k.split(" · ").length > 2;
   const MOOD_SOURCES = [["ai", "AI 听歌"], ["data", "Spotify 音频数据"], ["tags", "平台标签"]];
   function recomputeMoods(r) {
     const sel = Array.isArray(settings.moodSources) && settings.moodSources.length ? settings.moodSources : null;
@@ -923,7 +985,7 @@
     }
     r.scenes = r.aiTags?.scenes ? [...r.aiTags.scenes] : [];
     r.sceneKeys = sceneKeysOf(r.scenes, r.aiTags?.sceneKeys);
-    r.instrKeys = instrKeysOf(r.aiTags?.instruments);
+    r.instrKeys = instrKeysOf(r.aiTags);
     recomputeGenres(r);
     r.moodsBy = { ai: [...moodAi], data: moodData, tags: [...moodTags] };
     recomputeMoods(r);
@@ -1533,7 +1595,8 @@
     if (f.genresExclude.length && r.genres.some((x) => f.genresExclude.some((w) => x === w || x.includes(w)))) return false;
     if (f.moods.length && !f.moods.some((m) => r.moods.includes(m))) return false;
     if (f.scenes.length && !f.scenes.some((m) => (r.sceneKeys || []).includes(m))) return false;
-    if (f.instruments?.length && !f.instruments.some((m) => (r.instrKeys || []).includes(m))) return false;
+    // 选了某个大类下的具体特点，就只按特点筛，不再算整个大类
+    if (f.instruments?.length && !f.instruments.some((m) => (r.instrKeys || []).includes(m) && !f.instruments.some((o) => o.startsWith(`${m} · `)))) return false;
     if (f.keys.length && !f.keys.includes(r.camelot)) return false;
     if (f.vocal !== "any" && r.vocal !== f.vocal) return false;
     const t = r.f?.tempo ?? null;
@@ -1575,8 +1638,8 @@
     const sort = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]);
     return {
       genres: sort(genres), moods: sort(moods), scenes: sort(scenes), tagged,
-      instruments: (() => { const order = INSTR_GROUPS.map(([g]) => g); const all = sort(instr);
-        return [...all.filter(([k]) => order.includes(k)), ...all.filter(([k]) => !order.includes(k))]; })(),
+      instruments: SOUND_ROLES.flatMap(([role]) => sort(instr).filter(([k]) => k.startsWith(`${role} · `) && !isSoundDetail(k))),
+      soundDetails: sort(instr).filter(([k]) => isSoundDetail(k)),
       keys: [...keys.entries()].sort((a, b) => parseInt(a[0]) - parseInt(b[0]) || a[0].localeCompare(b[0])),
       bpm: [isFinite(bpmMin) ? bpmMin : null, isFinite(bpmMax) ? bpmMax : null],
       year: [isFinite(yMin) ? yMin : null, isFinite(yMax) ? yMax : null],
@@ -1647,7 +1710,7 @@
       `用户需求：${query}`,
       `可选风格（出现次数）：${facets.genres.slice(0, 200).map(([g, n]) => `${g}(${n})`).join(", ")}`,
       `可选情绪/氛围：${facets.moods.map(([m]) => m).join(", ")}`,
-      facets.instruments?.length ? `可选音色/乐器（AI 听歌标签，只有部分歌有）：${facets.instruments.map(([m]) => m).join(", ")}` : "",
+      facets.instruments?.length ? `可选音色/乐器（AI 听歌标签，只有部分歌有；格式是「编曲角色 · 大类」或「编曲角色 · 大类 · 带特点的音色」，要整段照抄；需求提到音色特点时选后一种）：${[...facets.instruments, ...facets.soundDetails.slice(0, 200)].map(([m]) => m).join(", ")}` : "",
       facets.scenes.length ? `可选场景关键词（AI 听歌标签，只有部分歌有）：${facets.scenes.map(([m]) => m).join(", ")}` : "",
       `BPM 范围：${facets.bpm.join("-")}；年份范围：${facets.year.join("-")}`,
       `今天是 ${new Date().toISOString().slice(0, 10)}。`,
@@ -1661,7 +1724,8 @@
     f.genreMode = out.genreMode === "all" ? "all" : "any";
     f.moods = arr(out.moods);
     f.scenes = arr(out.scenes);
-    f.instruments = arr(out.instruments);
+    const instOpts = [...(facets.instruments || []), ...(facets.soundDetails || [])].map(([k]) => k);
+    f.instruments = [...new Set(arr(out.instruments).flatMap((x) => (instOpts.includes(x) ? [x] : instOpts.filter((k) => k.endsWith(` · ${x}`)))))];
     f.keys = arr(out.keys);
     for (const k of ["bpm", "energy", "dance", "valence", "acoustic", "year", "popularity"]) f[k] = rng(out[k]);
     f.bpmHalfDouble = !!out.bpmHalfDouble;
@@ -1863,8 +1927,11 @@
     '"sceneKeys":["2-4 个场景关键词，每个 2-4 个字，概括时间/天气/地点/活动，如 海边、雨天、午后、开车、健身房、咖啡馆、天台、露营"],',
     '"vibe":"一句中文，不超过 40 字，说清这首歌整体给人什么感觉、适合什么状态，像跟朋友推荐时会说的话，如「轻快不吵的 house，适合边收拾屋子边跟着晃」。可以顺带提一个最抓耳的声音，但不要写成音色说明。用平实的词，不要文艺腔和比喻套话",',
     '"genres":["1-3 个英文细分风格，如 melodic techno, afro house, lo-fi hip hop"],',
-    '"instruments":["主要音色/乐器，中文"],"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
+    '"instruments":{"Drums":["Punchy Kick（短促有力的底鼓）"],"Bass":["Deep Sub Bass（深沉超低音）"],"Vocal":["Airy Female Vocal（空灵女声）"],"Melody":["Crisp Electronic Pluck（清脆电子拨弦）"]},"vocal":"无人声 | 人声切片 | 男声 | 女声 | 合唱 | 说唱","energy":0-100}',
     "情绪以你从音频里听到的为准：旋律、和声的明暗、人声的语气、律动的松紧。先根据听感定下整体基调（欢快 / 放松 / 伤感 / 紧张 / 激昂……），moods、scenes、vibe 都和它一致。没有音频时才靠给出的数据和歌名推测。",
+    "instruments 按编曲角色分四组：Drums = 负责节奏和律动的鼓与打击乐；Bass = 负责低频和根基的声部；Vocal = 演唱、和声、人声切片；Melody = 负责旋律、和声、氛围和空间的声部，音效也放这里。",
+    "先听清每个音色在这首歌里起什么作用，再决定放哪组，不要只看乐器名：同样是合成器，弹低音线放 Bass，弹主旋律或铺底放 Melody；808 当低音线放 Bass，当鼓点放 Drums。每组写 0-5 个听得到的主要音色，没有就给空数组，不要为了凑数去猜。",
+    `音色名一律写成「English（中文）」，英文和中文都要带上听到的特点（明暗、软硬、干湿、质感、电子或原声等 1-2 个），中文不超过 10 个字，如「Crisp Electronic Pluck（清脆电子拨弦）」。英文名里要包含下面的一个大类名，都不合适再自己写：${SOUND_ROLES.map(([role, , , defs]) => `${role}：${defs.map(([en]) => en).join(", ")}`).join("；")}。`,
     "以情绪和场景为主，词要有区分度，避免「好听」「流行」这类空泛词。",
     "不要用「霓虹」「光影」「流淌」「斑驳」「氤氲」「心事」「破碎感」这类用滥的套话，也不要每首电子乐都写成城市夜景；画面要从这首歌自己的声音里来（节奏快慢、音色冷暖、人声、空间感），不同的歌要写出不同的画面。只输出 JSON。",
   ].join("\n");
@@ -1927,7 +1994,10 @@
     return {
       moods: arr(o.moods, 6), scenes: arr(o.scenes, 6), genres: arr(o.genres, 3).map((g) => g.toLowerCase()),
       sceneKeys: arr(o.sceneKeys, 4).filter((k) => k.length <= 6),
-      instruments: arr(o.instruments, 6), vibe: typeof o.vibe === "string" ? o.vibe.slice(0, 80) : "",
+      // 新格式按角色分组；模型没按格式返回数组时，照旧标签处理（按名称推角色）
+      instruments: o.instruments && typeof o.instruments === "object" && !Array.isArray(o.instruments)
+        ? Object.fromEntries(SOUND_ROLES.map(([role]) => [role, arr(o.instruments[role], 5)])) : arr(o.instruments, 6),
+      vibe: typeof o.vibe === "string" ? o.vibe.slice(0, 80) : "",
       vocal: typeof o.vocal === "string" ? o.vocal : "", energy: Number.isFinite(+o.energy) ? Math.round(+o.energy) : null,
       src, ts: Date.now(),
     };
@@ -2447,6 +2517,19 @@
   .aif-md code{background:#2a2a2a;padding:0 4px;border-radius:3px}
   .aif-hrow{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
   .aif-hrow>label{margin:0;font-weight:700;color:#ddd}
+  .aif-fh{cursor:pointer;user-select:none}
+  .aif-fh:hover{color:#fff}
+  .aif-arr{display:inline-block;width:14px;color:#888;transition:transform .15s}
+  .aif-fold.off>.aif-hrow .aif-arr{transform:rotate(-90deg)}
+  .aif-fold.off>.aif-fb,.aif-fold.off>.aif-hrow>.aif-sel,.aif-fold:not(.off)>.aif-hrow .aif-fn{display:none}
+  .aif-fold.off>.aif-hrow{margin-bottom:0}
+  .aif-fn{color:#1ed760;font-size:12px;font-weight:600;margin-left:4px}
+  .aif-role{margin:0 0 10px}
+  .aif-fb>div>label{display:block;min-height:18px}
+  .aif-detail{margin:6px 0 0 6px;padding-left:8px;border-left:2px solid #3a3a3a}
+  .aif-dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+  .aif-role .aif-fh{font-size:12px}
+  .aif-nb-role{color:#777;font-size:11px;padding:3px 0 0 2px}
   .aif-sel{display:inline-flex;gap:4px}
   .aif-mini{background:#2a2a2a;border:1px solid #3a3a3a;color:#ddd;border-radius:999px;padding:2px 10px;font-size:11px;cursor:pointer}
   .aif-mini:hover{border-color:#aaa}
@@ -2530,6 +2613,7 @@
 
   const panel = document.createElement("div");
   panel.className = "aif-panel";
+  let renderedView = null;
   function openPanel() {
     document.body.appendChild(panel);
     renderPanel();
@@ -2551,6 +2635,14 @@
   function renderPanel() {
     if (!panel.isConnected) return;
     const uri = currentUri();
+    // 同一页重画时保持滚动位置（点一个标签不会跳回最上面）
+    const boxes = () => [["", panel.querySelector(".aif-body")], ...[...panel.querySelectorAll("[data-fid]")].map((x) => [x.dataset.fid, x.querySelector(":scope > .aif-fb > .aif-chips")])].filter(([, el]) => el);
+    const view = `${panelTab}|${uri}`;
+    if (renderedView === view) {
+      const pos = new Map(boxes().map(([k, el]) => [k, el.scrollTop]));
+      queueMicrotask(() => { if (renderedView === view) for (const [k, el] of boxes()) if (pos.get(k)) el.scrollTop = pos.get(k); });
+    }
+    renderedView = view;
     panel.innerHTML = `
       <div class="aif-head"><h3>✨ AI 歌单筛选</h3><button class="aif-x" data-a="close">×</button></div>
       <div class="aif-tabs">
@@ -2651,8 +2743,8 @@
     const selBtns = (kind, nVisible, nSelected) => nVisible
       ? `<span class="aif-sel"><button class="aif-mini" data-sel="${kind}:all">全选</button><button class="aif-mini" data-sel="${kind}:none" ${nSelected ? "" : "disabled"}>清空</button></span>`
       : "";
-    const chip = (val, n, state, kind) =>
-      `<button class="aif-chip ${state}" data-k="${kind.split(" ")[0]}" ${kind.includes("learned") ? "data-learned" : ""} data-v="${esc(val)}">${esc(val)}${n != null ? `<small>${n}</small>` : ""}</button>`;
+    const chip = (val, n, state, kind, label = val) =>
+      `<button class="aif-chip ${state}" data-k="${kind.split(" ")[0]}" ${kind.includes("learned") ? "data-learned" : ""} data-v="${esc(val)}">${esc(label)}${n != null ? `<small>${n}</small>` : ""}</button>`;
     // 双滑块：两端拉到底 = 不限
     const bounds = {
       bpm: [Math.floor(fac.bpm[0] ?? 60), Math.ceil(fac.bpm[1] ?? 200)],
@@ -2671,11 +2763,16 @@
         ${hint ? `<div class="aif-rhint"><span>${hint.split("|")[0]}</span><span>${hint.split("|")[1] || ""}</span></div>` : ""}
       </div>`;
     };
+    // 可收起的大类。收起时标题上显示已选几个，免得忘了还有条件
+    const fold = (id, title, btns, nSel, inner, cls = "aif-sec") => `<div class="${cls} aif-fold ${settings.foldedSecs?.[id] ? "off" : ""}" data-fid="${id}">
+        <div class="aif-hrow"><label class="aif-fh" title="点一下收起 / 展开"><span class="aif-arr">▾</span>${title}${nSel ? `<span class="aif-fn">已选 ${nSel}</span>` : ""}</label>${btns}</div>
+        <div class="aif-fb">${inner}</div></div>`;
     const genreList = fac.genres.filter(([g]) => !gSearch || g.includes(gSearch.toLowerCase())).slice(0, 120);
     const moods = [...fac.moods].sort((x, y) => {
       const ix = MOOD_ORDER.indexOf(x[0]), iy = MOOD_ORDER.indexOf(y[0]);
       return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || y[1] - x[1];
     });
+    const instSel = f.instruments || [];
     const cov = fac.coverage;
     const sceneCount = new Map(fac.scenes);
     const uncovered = [...new Set(a.records.flatMap((r) => (r.scenes || []).filter((sc) => !sceneKeysOf([sc]).length)))];
@@ -2696,7 +2793,7 @@
       ${bgJob ? `<div class="aif-bg"><p class="aif-note">⏳ 后台补充风格中，可以先用，补完会自动更新：<span>${esc(progMsg)}</span></p><div class="aif-prog"><i style="width:${Math.round(progPct * 100)}%"></i></div><button class="aif-ghost" data-a="bgstop" style="padding:3px 10px;font-size:11px">停止后台补充</button></div>` : ""}
       ${cov.features < cov.total * 0.8 ? `<p class="aif-warn">只有 ${cov.features}/${cov.total} 首拿到了 BPM 等音频数据，按 BPM/能量筛选时没数据的歌会被排除。</p>` : ""}
       ${f.aiPicked ? `<p class="aif-warn">当前包含 AI 挑选结果（${f.aiPicked.size} 首）：${esc(f.aiLabel)} <button class="aif-ghost" data-a="clearai">去掉</button></p>` : ""}
-      <div class="aif-sec"><label>风格 <span class="aif-note">点一下 = 包含，右键 = 排除</span></label>
+      ${fold("genre", '风格 <span class="aif-note">点一下 = 包含，右键 = 排除</span>', "", f.genres.length + f.genresExclude.length, `
         <div class="aif-srcrow"><span class="aif-note">来源：</span>${srcChips}</div>
         <div class="aif-row" style="margin-bottom:6px">
           <input class="aif-in w" data-a="gsearch" placeholder="搜索风格，如 house / techno / k-pop" value="${esc(gSearch)}">
@@ -2706,25 +2803,29 @@
           <span style="flex:1"></span>
           ${selBtns("genre", genreList.length, f.genres.length + f.genresExclude.length)}
         </div>
-        <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>
-      </div>
-      <div class="aif-sec"><div class="aif-hrow"><label>氛围 / 情绪</label>${selBtns("mood", moods.length, f.moods.length)}</div>
-        <div class="aif-srcrow"><span class="aif-note">来源：</span>${moodSrcChips}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div></div>
-      <div class="aif-sec"><div class="aif-hrow"><label>音色 / 乐器 <span class="aif-note">来自 AI 听歌标签 · 满足任一</span></label>${fac.instruments.length ? selBtns("inst", fac.instruments.length, (f.instruments || []).length) : ""}</div>
-        <div class="aif-chips">${fac.instruments.map(([m, n]) => chip(m, n, (f.instruments || []).includes(m) ? "inc" : "", "inst")).join("") || '<span class="aif-note">还没有 AI 标签，先去「正在听」批量打标签</span>'}</div></div>
-      <div class="aif-sec"><div class="aif-hrow"><label>场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span></label>${fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : ""}</div>
+        <div class="aif-chips">${genreList.map(([g, n]) => chip(g, n, f.genres.includes(g) ? "inc" : f.genresExclude.includes(g) ? "exc" : "", "genre")).join("") || '<span class="aif-note">没有风格数据</span>'}</div>`)}
+      ${fold("mood", "氛围 / 情绪", selBtns("mood", moods.length, f.moods.length), f.moods.length, `
+        <div class="aif-srcrow"><span class="aif-note">来源：</span>${moodSrcChips}</div><div class="aif-chips">${moods.map(([m, n]) => chip(m, n, f.moods.includes(m) ? "inc" : "", "mood")).join("")}</div>`)}
+      ${fold("inst", '音色 / 乐器 <span class="aif-note">按编曲角色 · 满足任一</span>', fac.instruments.length ? selBtns("inst", fac.instruments.length, instSel.length) : "", instSel.length,
+        SOUND_ROLES.map(([role, zh, color]) => {
+          const pre = `${role} · `, list = fac.instruments.filter(([k]) => k.startsWith(pre));
+          return list.length ? fold(`inst-${role}`, `<span class="aif-dot" style="background:${color}"></span>${role}（${zh}）`, "", instSel.filter((k) => k.startsWith(pre)).length,
+            `<div class="aif-chips">${list.map(([k, n]) => chip(k, n, instSel.some((x) => x === k || x.startsWith(`${k} · `)) ? "inc" : "", "inst", k.slice(pre.length))).join("")}</div>${list.filter(([k]) => instSel.some((x) => x === k || x.startsWith(`${k} · `))).map(([k]) => {
+              const ds = fac.soundDetails.filter(([d]) => d.startsWith(`${k} · `));
+              return ds.length ? `<div class="aif-detail"><span class="aif-note">${esc(k.slice(pre.length))}的特点，不选 = 全都要</span><div class="aif-chips">${ds.map(([d, n]) => chip(d, n, instSel.includes(d) ? "inc" : "", "inst", d.slice(k.length + 3))).join("")}</div></div>` : "";
+            }).join("")}`, "aif-role") : "";
+        }).join("") || '<span class="aif-note">还没有 AI 标签，先去「正在听」批量打标签</span>')}
+      ${fold("scene", `场景 <span class="aif-note">按关键词归类 · AI 已听 ${fac.tagged}/${a.records.length} 首</span>`, fac.scenes.length ? selBtns("scene", fac.scenes.length, f.scenes.length) : "", f.scenes.length, `
         ${fac.scenes.length || uncovered.length ? [...SCENE_GROUPS, ["新增", learnedList()]].map(([gname, keys]) => {
           const present = keys.map(([k]) => [k, sceneCount.get(k)]).filter(([, n]) => n);
           return present.length ? `<div class="aif-sgroup"><span class="aif-sgname">${gname}</span><div class="aif-chips">${present.map(([k, n]) => chip(k, n, f.scenes.includes(k) ? "inc" : "", gname === "新增" ? "scene learned" : "scene")).join("")}</div></div>` : "";
         }).join("") + (uncovered.length ? `<p class="aif-note">${uncovered.length} 个场景还没归到任何关键词 <button class="aif-mini" data-a="orgscene" ${tagReady() ? "" : "disabled"}>AI 整理关键词</button></p>` : "")
-          + (learnedList().length ? `<p class="aif-note">「新增」里的关键词是自动学到的，右键可以删除。</p>` : "") : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动打标签」正常听歌。</p>`}
-      </div>
-      <div class="aif-sec"><label>BPM</label>
+          + (learnedList().length ? `<p class="aif-note">「新增」里的关键词是自动学到的，右键可以删除。</p>` : "") : `<p class="aif-note">还没有场景标签。去「正在听」页给歌打标签，或者开着「听歌时自动打标签」正常听歌。</p>`}`)}
+      ${fold("bpm", "BPM", "", f.bpm[0] != null || f.bpm[1] != null ? 1 : 0, `
         <div class="aif-chips" style="margin-bottom:6px">${[["≤100", null, 100], ["100–118", 100, 118], ["118–126", 118, 126], ["126–135", 126, 135], ["135–150", 135, 150], ["150+", 150, null]]
           .map(([t, lo, hi]) => `<button class="aif-chip ${f.bpm[0] === lo && f.bpm[1] === hi ? "inc" : ""}" data-k="bpmp" data-lo="${lo ?? ""}" data-hi="${hi ?? ""}">${t}</button>`).join("")}</div>
         ${rangeRow("bpm", "").replace('<div class="aif-sec"><label> ', '<div><label> ')}
-        <label class="aif-chk"><input type="checkbox" data-a="half" ${f.bpmHalfDouble ? "checked" : ""}>含半速/倍速</label>
-      </div>
+        <label class="aif-chk"><input type="checkbox" data-a="half" ${f.bpmHalfDouble ? "checked" : ""}>含半速/倍速</label>`)}
       ${rangeRow("energy", "能量", "低能量|高能量")}
       ${rangeRow("valence", "情绪值", "忧郁暗黑|开心")}
       ${rangeRow("dance", "舞动性", "不适合跳|很适合跳")}
@@ -2748,6 +2849,13 @@
       <button class="aif-ghost" data-a="reset">清除</button>
       <button class="aif-ghost" data-a="re" title="重新分析（例如开了新的数据来源之后）">↻</button>`;
 
+    body.querySelectorAll(".aif-fh").forEach((el) => {
+      el.onclick = () => {
+        const box = el.closest(".aif-fold"), off = box.classList.toggle("off");
+        settings.foldedSecs = { ...(settings.foldedSecs || {}), [box.dataset.fid]: off };
+        saveSettings();
+      };
+    });
     const apply = debounce(() => applyCurrent(uri), 250);
     const changed = () => { apply(); updateCount(); };
     const updateCount = () => {
@@ -2764,7 +2872,11 @@
           else { f.genres.push(v); f.genresExclude = f.genresExclude.filter((x) => x !== v); }
         } else if (k === "mood") f.moods = f.moods.includes(v) ? f.moods.filter((x) => x !== v) : [...f.moods, v];
         else if (k === "scene") f.scenes = f.scenes.includes(v) ? f.scenes.filter((x) => x !== v) : [...f.scenes, v];
-        else if (k === "inst") { f.instruments = f.instruments || []; f.instruments = f.instruments.includes(v) ? f.instruments.filter((x) => x !== v) : [...f.instruments, v]; }
+        else if (k === "inst") {
+          // 取消大类时，它下面选的特点一起取消
+          const cur = f.instruments || [], on = cur.some((x) => x === v || x.startsWith(`${v} · `));
+          f.instruments = on ? cur.filter((x) => x !== v && !x.startsWith(`${v} · `)) : [...cur, v];
+        }
         else if (k === "key") f.keys = f.keys.includes(v) ? f.keys.filter((x) => x !== v) : [...f.keys, v];
         else if (k === "bpmp") {
           const lo = el.dataset.lo === "" ? null : Number(el.dataset.lo), hi = el.dataset.hi === "" ? null : Number(el.dataset.hi);
@@ -2846,8 +2958,9 @@
         if (kind === "genre") {
           if (op === "all") { f.genres = [...new Set([...f.genres, ...visible])]; f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
           else { f.genres = f.genres.filter((g) => !visible.includes(g)); f.genresExclude = f.genresExclude.filter((g) => !visible.includes(g)); }
-        } else {
-          const key = kind === "mood" ? "moods" : kind === "inst" ? "instruments" : "scenes";
+        } else if (kind === "inst") f.instruments = op === "all" ? visible : [];
+        else {
+          const key = kind === "mood" ? "moods" : "scenes";
           f[key] = f[key] || [];
           f[key] = op === "all" ? [...new Set([...f[key], ...visible])] : f[key].filter((m) => !visible.includes(m));
         }
@@ -2972,7 +3085,7 @@
       ${tags.moods?.length ? `<div class="aif-lbl">情绪</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.moods, "inc")}</div>` : ""}
       ${tags.scenes?.length ? `<div class="aif-lbl">场景</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.scenes, "inc")}</div>` : ""}
       ${tags.genres?.length ? `<div class="aif-lbl">风格</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.genres)}</div>` : ""}
-      ${tags.instruments?.length ? `<div class="aif-lbl">音色 / 乐器</div><div class="aif-chips" style="margin-bottom:8px">${chips(tags.instruments)}</div>` : ""}
+      ${(() => { const snd = soundsOf(tags); return snd.length ? `<div class="aif-lbl">音色 / 乐器</div>${snd.map(([role, l]) => `<div class="aif-sgroup"><span class="aif-sgname">${role}</span><div class="aif-chips">${chips(l.map((o) => o.full))}</div></div>`).join("")}` : ""; })()}
       <p class="aif-note">${esc([tags.vocal, tags.energy != null ? `能量 ${tags.energy}` : "", TAG_SRC_LABEL[tags.src] || "", tags.by || ""].filter(Boolean).join(" · "))}
         ${tags.youtube ? ` · <a href="${esc(tags.youtube)}" style="color:#1ed760">YouTube 来源</a>` : ""}
         ${tags.matched ? `<br>本地歌曲，借用了 Spotify 上「${esc(tags.matched.name)} — ${esc(tags.matched.artists)}」的试听片段` : ""}</p>`;
@@ -3044,8 +3157,9 @@
       const chip = (c, gray) => `<span class="aif-nb-chip${gray ? " g" : ""}">${esc(c)}</span>`;
       if (settings.nowBarFull) {
         const row = (k, arr, gray) => (arr && arr.length ? `<div class="aif-nb-row"><span class="aif-nb-k">${k}</span><span class="aif-nb-chips">${arr.map((c) => chip(c, gray)).join("")}</span></div>` : "");
+        const snd = soundsOf(t);
         html = `${t.vibe ? `<div class="aif-nb-vibe">“${esc(t.vibe)}”</div>` : ""}
-          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${row("音色", t.instruments, true)}`;
+          ${row("情绪", t.moods)}${row("场景", t.scenes)}${row("风格", t.genres, true)}${snd.length ? `<div class="aif-nb-row"><span class="aif-nb-k">音色</span><span class="aif-nb-chips">${snd.map(([role, l]) => `<span class="aif-nb-role">${role}</span>${l.map((o) => chip(o.full, true)).join("")}`).join("")}</span></div>` : ""}`;
       } else {
         const chips = [...(t.moods || []).slice(0, 3), ...(t.scenes || []).slice(0, 2)];
         html = `${t.vibe ? `<div class="aif-nb-vibe">${esc(t.vibe)}</div>` : ""}<span class="aif-nb-chips">${chips.map((c) => chip(c)).join("")}</span>`;
@@ -3081,6 +3195,7 @@
     const curId = currentTagModelId();
     const notCurrent = scopeList.filter((r) => r.aiTags && r.aiTags.model !== curId);
     const tagged = scopeList.filter((r) => r.aiTags);
+    const noRoles = tagged.filter((r) => !hasSoundRoles(r.aiTags));
     body.innerHTML = `
       ${hasKey ? "" : `<p class="aif-warn">听歌打标签需要豆包、Gemini 或 OpenAI 的 Key，请先在「设置」里填写。</p>`}
       <div class="aif-row" style="margin-bottom:10px"><span class="aif-note">打标签用</span>
@@ -3108,9 +3223,11 @@
           ${tagJob ? `<p>${tagJob.done}/${tagJob.total} ${esc(tagJob.msg || "")}</p><div class="aif-prog"><i style="width:${Math.round((tagJob.done / Math.max(tagJob.total, 1)) * 100)}%"></i></div>` : ""}
           ${!tagJob && tagged.length ? `<div class="aif-lbl" style="margin-top:8px">重新打标签（会覆盖旧标签，按次数收费）</div>
             <div class="aif-row">
+              ${noRoles.length ? `<button class="aif-ghost" data-a="retagRoles" ${!hasKey ? "disabled" : ""}>${ui.retagConfirm === "roles" ? `确定重打 ${noRoles.length} 首？` : `只重打没听过编曲角色的（${noRoles.length}）`}</button>` : ""}
               <button class="aif-ghost" data-a="retagOther" ${!hasKey || !notCurrent.length ? "disabled" : ""}>${ui.retagConfirm === "other" ? `确定重打 ${notCurrent.length} 首？` : `只重打不是当前模型打的（${notCurrent.length}）`}</button>
               <button class="aif-ghost" data-a="retagAll" ${!hasKey ? "disabled" : ""}>${ui.retagConfirm === "all" ? `确定全部重打 ${tagged.length} 首？` : `全部重打（${tagged.length}）`}</button>
             </div>
+            ${noRoles.length ? `<p class="aif-note">旧标签的音色是按乐器名归到 Drums / Bass / Vocal / Melody 的，重打后由 AI 听它在歌里的实际作用来分。</p>` : ""}
             <p class="aif-note">当前模型：${esc(curId.replace(":", " · "))}。点一下会让你再确认一次。中途可以停止，下次接着打。</p>` : ""}`
           : `<p class="aif-note">打开一个歌单并分析后，可以在这里批量打标签。</p>`}
       </div>
@@ -3185,6 +3302,7 @@
       ui.retagConfirm = null;
       runBatchTag(uri, list, true);
     };
+    body.querySelector('[data-a="retagRoles"]')?.addEventListener("click", () => confirmRetag("roles", noRoles));
     body.querySelector('[data-a="retagOther"]')?.addEventListener("click", () => confirmRetag("other", notCurrent));
     body.querySelector('[data-a="retagAll"]')?.addEventListener("click", () => confirmRetag("all", tagged));
   }
@@ -3997,6 +4115,6 @@
   }, 1500);
   setTimeout(renderNpInfo, 1500);
 
-  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack };
+  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, cleanTags, soundsOf, tagPrompt: TAG_SYSTEM };
   LOG(`v${VERSION} 已加载`);
 })();
