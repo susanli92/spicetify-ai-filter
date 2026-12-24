@@ -9,7 +9,7 @@
 - 提交身份：`git -c user.name="susanli92" -c user.email="susanli92@users.noreply.github.com" commit`
 - 推送：`timeout 90 git -c push.negotiate=true push`
 - 改动在 `claude/...` 分支上开 PR，测试通过后**直接合并到 main**，不用再问用户（用户 2026-12-22 明确说过默认合并）。
-- 每次改动都要同时改两处版本号：`ai-filter.js` 开头的 `// VERSION:` 和 `const VERSION`。改了 `stems/` 时，`stems/index.html` 底部和 `worker.js` 开头的 `?v=` 也要一起改（`stems.mjs` 会检查）。
+- 每次改动都要同时改两处版本号：`ai-filter.js` 开头的 `// VERSION:` 和 `const VERSION`。
 - 用户更新方式（PowerShell）：`iwr -useb https://raw.githubusercontent.com/susanli92/spicetify-ai-filter/main/install.ps1 | iex`，然后完全退出 Spotify 再打开。
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
