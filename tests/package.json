@@ -3,10 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node sounds.mjs && node test.mjs && node liked.mjs && node queue.mjs && node top.mjs && node goto.mjs && node order.mjs && node rec.mjs && node artist.mjs && node persist.mjs"
+    "test": "node sounds.mjs && node test.mjs && node liked.mjs && node queue.mjs && node top.mjs && node goto.mjs && node order.mjs && node rec.mjs && node artist.mjs && node plays.mjs && node persist.mjs"
   },
   "dependencies": {
     "fake-indexeddb": "^6.2.9",
-    "jsdom": "^31.3.0"
+    "jsdom": "^31.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   }
 }

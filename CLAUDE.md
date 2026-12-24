@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.33
+## 当前版本：v0.9.34
 
 ## 文件
 
@@ -55,8 +55,14 @@
   - 右下角有「清空播放队列」按钮，和「AI 推荐」按钮（星星图标，v0.9.24）：直接打开推荐页，再点一次关闭。
   - 右下角「把正在听的歌移到歌单最顶」按钮（向上箭头，v0.9.29，`moveNowToTop()`）：真的改歌单顺序，用 `PlaylistAPI.move(uri, [{uid, uri}], { before: "start" })`。先认播放来源的歌单，那里没有才看当前打开的歌单；同一首歌出现几次时按 `uid` 认正在放的那一行。点赞页不能移动，只给提示。
   - 「打开正在播放的歌单」按钮（v0.9.33，`openPlayingList()`，在「移到最顶」旁边）：按播放来源跳转，支持歌单、点赞、专辑、音乐人；播放来源统一用 `playingCtx()` 取，它会把 `spotify:internal:ai-filter` 还原成真实歌单。电台、搜索结果等没有页面的只给提示。
+- **歌单列表「播放量」列和播放量排序**（v0.9.34）：
+  - 加的列都在 `COLS` 里（播放量、发行日期），歌单和点赞页通用；排序状态 `viewSorts` 的值是 `{ key: "date"|"plays", dir, cache }`，统一用 `sortItems()`。点表头：大→小、小→大、原顺序；没有数据的排最后。
+  - 播放量来自 MetadataService 的 `extensionKind 185`（ON_PLATFORM_REPUTATION_TRAIT），第 3 个字段 `totalPlays`，一次能要几百首（`needPlays()`）。只存在内存里。诊断信息的 `plays` 有成功 / 没数据 / 失败的数量。
+  - 专辑页、音乐人热门、排行榜歌单自带播放量，不重复加列。自带的表头用 `data-aif-plays` 标箭头，点击在文档级的监听里处理。认 Spotify 自己的列看 React 的 key（`PLAYS`、`ADDED_AT`，`isNativeCol()`），不看界面语言。
+  - **桌面版的专辑页和音乐人热门默认是旧的列表组件**（`enableAlbumTraits`、`enableArtistTopTracksListPlatform` 默认都是关的），歌曲存在组件的 ref 里，没有接口可接管。`embeddedListOf()` 从 React 数据里找到那个 ref 和重画函数，`syncEmbedded()` 直接换成排好的列表；Spotify 重建列表后会再排一次。音乐人热门的行只认歌曲地址，要先清空再放回去，序号才对。旧组件的热门只有 10 首，排序后播放也只有这 10 首。
+- **「添加日期」写成 2025-10-20**（v0.9.34，用户要求，`fixAddedDates()`）：日期从 React 的 `dateAdded` 拿，按电脑时区，「3 天前」也会换掉。
 - **歌单列表「发行日期」列**：点表头排序，依次是 新→旧、旧→新、原顺序。点 Spotify 自己的表头会取消日期排序。
-- **音乐人主页「热门」列表也显示发行日期**（v0.9.30，`applyArtistCols()`）：在播放次数和时长之间，跟歌单列共用设置里的开关。那里没有表头，v0.9.31 自己加了一行 `.aif-arth`，点「发行日期 ⇅」按 新→旧、旧→新、原顺序 轮换（`toggleArtistSort()`）。
+- **音乐人主页「热门」列表也显示发行日期**（v0.9.30，`applyArtistCols()`）：在播放次数和时长之间，跟歌单列共用设置里的开关。那里没有表头，v0.9.31 自己加了一行 `.aif-arth`，点「发行日期 ⇅」按 新→旧、旧→新、原顺序 轮换（`togglePageSort()`）。
   - 热门列表的地址是 `spotify:list:…:artist_…`，一般有约 50 首，页面只显示前 5 / 10 首；排序在整个列表里排，所以排序后会出现原来没显示的歌。接管的是 `ListPlatformAPI.getListContents`，再调用 `itemsCache.invalidateCache()`；播放走原来的 `viewSorts` / `viewLast`。
   - 列表地址、缓存和接口都从 React 数据里找（`artistListOf()`），找不到就提示不支持。列表是虚拟滚动，别用 CSS 或挪 DOM 的办法排序。
   - 作品列表页（`/artist/x/discography`）不处理。页面结构是照 Spotify 网页版核对的（`role=row` > `[data-testid=tracklist-row]` > `gridcell`），桌面版认不出链接时从 React 数据里找歌曲地址。
@@ -128,8 +134,8 @@
 
 ```
 cd tests
-npm install        # 第一次需要（jsdom、fake-indexeddb）
-npm test           # 依次跑 sounds / test / liked / queue / top / goto / order / rec / artist / persist
+npm install        # 第一次需要（jsdom、fake-indexeddb、react）
+npm test           # 依次跑 sounds / test / liked / queue / top / goto / order / rec / artist / plays / persist
 ```
 
 - `sounds.mjs`：音色角色分组、特点、筛选、收起（断言式，几秒跑完）。
@@ -141,6 +147,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / goto / orde
 - `order.mjs`：按日期排序后播放的顺序，模拟了 Spotify「真实歌单地址就忽略 pages」的行为（断言式）。
 - `rec.mjs`：播放栏「AI 推荐」按钮、默认当前歌曲、发行年份滑块、不够时继续往外找。
 - `artist.mjs`：音乐人主页的发行日期和排序（断言式）。
+- `plays.mjs`：播放量列和排序（歌单、排行榜歌单、专辑、音乐人热门）、添加日期格式；旧列表用真的 React 渲染（断言式）。
 - `persist.mjs`：localStorage 被清空后，设置能从 IndexedDB 恢复。
 - 测试只看输出里的关键行（AI view、INST view、COL…、NP:、LOCALTAG…），不是断言式测试。改完后对比这些行有没有变化。
 - 模拟 `Player.addEventListener` 时要支持注册多个监听器，插件注册了不止一个 `songchange`。
@@ -148,6 +155,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / goto / orde
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
+  - 播放量列、专辑页和音乐人主页按播放量排序、添加日期格式，在真实 Spotify 里正不正常（v0.9.34；照用户电脑上的 `xpui-modules.js` 写的，并用它的列表缓存代码跑过测试，没在真实客户端里点过）
   - 按发行日期排序（和筛选）后播放，下一首对不对、歌单页的高亮和暂停按钮正不正常（v0.9.32，可以用 Spotify 连接器的 `get_queue` 直接核对）
   - 「打开正在播放的歌单」在真实 Spotify 里能不能跳对（v0.9.33，测试是模拟接口）
   - 「移到歌单最顶」在真实 Spotify 里能不能移动、移动后接下来播哪首（v0.9.29，测试是模拟接口）

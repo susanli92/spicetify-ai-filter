@@ -250,19 +250,19 @@ console.log("RETAG other after:", w.document.querySelector('[data-a="retagOther"
   for (let i=0;i<5;i++) html += `<div role="row"><div class="main-trackList-trackListRow"><div role="gridcell">${i+1}</div><div role="gridcell"><a href="/track/T${i}">Song ${i}</a></div><div role="gridcell">Alb</div><div role="gridcell">x</div><div role="gridcell" class="main-trackList-rowSectionEnd">3:00</div></div></div>`;
   g.innerHTML = html; mv.appendChild(g);
   await new Promise(r=>setTimeout(r,1500));
-  const hdr = g.querySelector(".aif-colh");
+  const hdr = g.querySelector('.aif-colh[data-k="date"]');
   console.log("COL header:", hdr?.textContent, "| before end:", hdr?.nextElementSibling?.textContent, "| tpl:", g.style.getPropertyValue("--aif-grid"));
-  console.log("COL cells:", [...g.querySelectorAll(".main-trackList-trackListRow .aif-col")].map(c=>c.textContent).join(","));
+  console.log("COL cells:", [...g.querySelectorAll(".main-trackList-trackListRow .aif-col[data-k=date]")].map(c=>c.textContent).join(","));
   hdr.click(); await new Promise(r=>setTimeout(r,1500));
   const v = await w.Spicetify.Platform.PlaylistAPI.getContents("spotify:playlist:PL1");
   const ds = v.items.map(it=>w.AIFilter.analyses.get("spotify:playlist:PL1")?.records.find(r=>r.uri===it.uri)?.meta?.date||"?");
-  console.log("COL sorted desc first5:", ds.slice(0,5).join(","), "| total", v.totalLength, "| hdr:", g.querySelector(".aif-colh").textContent);
-  g.querySelector(".aif-colh").click(); await new Promise(r=>setTimeout(r,300));
+  console.log("COL sorted desc first5:", ds.slice(0,5).join(","), "| total", v.totalLength, "| hdr:", g.querySelector('.aif-colh[data-k="date"]').textContent);
+  g.querySelector('.aif-colh[data-k="date"]').click(); await new Promise(r=>setTimeout(r,300));
   const v2 = await w.Spicetify.Platform.PlaylistAPI.getContents("spotify:playlist:PL1");
   console.log("COL asc first:", w.AIFilter.analyses.get("spotify:playlist:PL1")?.records.find(r=>r.uri===v2.items[0].uri)?.meta?.date);
-  g.querySelector(".aif-colh").click(); await new Promise(r=>setTimeout(r,300));
+  g.querySelector('.aif-colh[data-k="date"]').click(); await new Promise(r=>setTimeout(r,300));
   const v3 = await w.Spicetify.Platform.PlaylistAPI.getContents("spotify:playlist:PL1");
-  console.log("COL off order:", v3.items.slice(0,3).map(i=>i.uri).join(","), "| hdr:", g.querySelector(".aif-colh").textContent);
+  console.log("COL off order:", v3.items.slice(0,3).map(i=>i.uri).join(","), "| hdr:", g.querySelector('.aif-colh[data-k="date"]').textContent);
   // 播放栏
   const wd = w.document.querySelector('[data-testid="now-playing-widget"]');
   wd.innerHTML = `<div class="X"><div class="T"><a data-testid="context-item-info-title" href="/track/T3">Song 3</a></div><div class="A"><span data-testid="context-item-info-subtitles"><a href="/artist/A0">Art0</a></span></div></div>`;
