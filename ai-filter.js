@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.30
+// VERSION: 0.9.31
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.30";
+  const VERSION = "0.9.31";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1404,6 +1404,11 @@
     for (const a of analyses.values()) { const r = a.records.find((x) => x.uri === uri); if (r?.meta?.date) { relDates.set(uri, r.meta.date); return r.meta.date; } }
     return null;
   }
+  // 没有日期的排在最后
+  function sortByDate(items, dir) {
+    const key = (it) => dateOf(it.uri) || "";
+    return [...items].sort((x, y) => { const a = key(x), b = key(y); if (!a && !b) return 0; if (!a) return 1; if (!b) return -1; return dir === "asc" ? a.localeCompare(b) : b.localeCompare(a); });
+  }
   async function viewItems(uri, options) {
     let items;
     if (viewFilters.has(uri)) items = await filteredItems(uri, options);
@@ -1414,14 +1419,34 @@
       items = so.cache.get(k);
     }
     const so = viewSorts.get(uri);
-    if (so) {
-      const key = (it) => dateOf(it.uri) || "";
-      items = [...items].sort((x, y) => { const a = key(x), b = key(y); if (!a && !b) return 0; if (!a) return 1; if (!b) return -1; return so.dir === "asc" ? a.localeCompare(b) : b.localeCompare(a); });
-    }
+    if (so) items = sortByDate(items, so.dir);
     if (!options || !options.offset) viewLast.set(uri, items);
     return items;
   }
+  // 音乐人主页的「热门」列表（spotify:list:…:artist_…）走 ListPlatformAPI.getListContents，页面只显示前 5 或 10 首
+  let ORIG_LIST_CONTENTS = null, listApi = Platform.ListPlatformAPI || null;
+  const allListItems = async (uri, opts) => (await ORIG_LIST_CONTENTS(uri, { ...(opts || {}), offset: 0, limit: 500 }))?.data || [];
+  function hookListApi() {
+    if (typeof listApi?.getListContents !== "function") return false;
+    if (listApi.getListContents.__aif) return true;
+    ORIG_LIST_CONTENTS = ORIG_LIST_CONTENTS || listApi.getListContents.__aifOrig || listApi.getListContents.bind(listApi);
+    listApi.getListContents = traced("接管：读音乐人热门", async function (uri, opts) {
+      if (viewSorts.has(uri)) {
+        try {
+          const items = sortByDate(await allListItems(uri, opts), viewSorts.get(uri).dir);
+          viewLast.set(uri, items); // 播放时按这个顺序
+          const offset = opts?.offset || 0, limit = opts?.limit ?? items.length;
+          return { data: items.slice(offset, offset + limit), offset, limit, totalLength: items.length };
+        } catch (e) { WARN("音乐人热门排序出错，显示原顺序", e); }
+      }
+      return ORIG_LIST_CONTENTS(uri, opts);
+    });
+    listApi.getListContents.__aif = true;
+    listApi.getListContents.__aifOrig = ORIG_LIST_CONTENTS;
+    return true;
+  }
   function installHooks() {
+    hookListApi();
     if (!PlaylistAPI.getContents.__aif) {
     PlaylistAPI.getContents = traced("接管：读歌单", async function (uri, options) {
       hookHit("PlaylistAPI.getContents " + (canon(uri) === LIKED ? "(点赞)" : ""));
@@ -1495,10 +1520,7 @@
             const st = viewFilters.get(LIKED);
             if (st) items = items.filter((it) => st.allowed.has(it.uri));
             const so = viewSorts.get(LIKED);
-            if (so) {
-              const key = (it) => dateOf(it.uri) || "";
-              items = [...items].sort((x, y) => { const a = key(x), b = key(y); if (!a && !b) return 0; if (!a) return 1; if (!b) return -1; return so.dir === "asc" ? a.localeCompare(b) : b.localeCompare(a); });
-            }
+            if (so) items = sortByDate(items, so.dir);
             if (!base.textFilter && !base.filters) viewLast.set(LIKED, items);
             const off = typeof opts?.offset === "number" ? opts.offset : 0;
             const lim = typeof opts?.limit === "number" ? opts.limit : items.length;
@@ -1518,7 +1540,7 @@
     if (!viewFilters.size && !viewSorts.size) return;
     if (Date.now() - retakeWin > 60000) { retakes = 0; retakeWin = Date.now(); }
     if (retakes >= 5) return; // 一分钟内被覆盖太多次，说明在和别的插件抢，先不抢了
-    if (!PlaylistAPI.getContents.__aif || (ORIG_LIB_GET_TRACKS && !LIB.getTracks.__aif) || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
+    if (!PlaylistAPI.getContents.__aif || (ORIG_LIST_CONTENTS && !listApi.getListContents.__aif) || (ORIG_LIB_GET_TRACKS && !LIB.getTracks.__aif) || (PlaylistAPI.getPlaylist && !PlaylistAPI.getPlaylist.__aif) || (Platform.PlayerAPI?.play && !Platform.PlayerAPI.play.__aif)) {
       WARN("播放/歌单接管被其他插件覆盖，重新接管");
       retakes++;
       installHooks();
@@ -3795,7 +3817,7 @@
   function renderSettings(body, foot) {
     const src = (k, title, desc) => `<div class="aif-src"><label class="aif-chk"><input type="checkbox" data-s="${k}" ${settings[k] ? "checked" : ""}><b>${title}</b></label><div class="d">${desc}</div></div>`;
     body.innerHTML = `<div class="aif-sec"><span class="aif-lbl">列表和播放栏</span>
-        <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表和音乐人主页加「发行日期」列（歌单里点表头，按发行日期排序：新→旧→旧→新→原顺序）</label>
+        <label class="aif-chk"><input type="checkbox" data-s="showDateColumn" ${settings.showDateColumn ? "checked" : ""}>歌单列表和音乐人主页加「发行日期」列（点表头按发行日期排序：新→旧→旧→新→原顺序）</label>
         <label class="aif-chk"><input type="checkbox" data-s="showNpInfo" ${settings.showNpInfo ? "checked" : ""}>播放栏歌名旁显示 发行日期 · BPM · 能量，下方显示风格</label>
         <label class="aif-chk"><input type="checkbox" data-s="showNowBar" ${settings.showNowBar ? "checked" : ""}>播放栏上方显示 AI 标签条（情绪 / 场景 / 风格 / 音色）</label>
       </div>` + diagHtml() + `
@@ -4006,6 +4028,7 @@
   div[data-aif-grid] [role="row"]:has(>[role="columnheader"]),div[data-aif-grid] [role="row"]>div:has(>[role="gridcell"]),div[data-aif-grid] [role="row"]:has(>[role="gridcell"]){grid-template-columns:var(--aif-grid)!important}
   div[data-aif-grid] .main-trackList-rowSectionEnd{grid-column:last!important}
   .aif-col{display:flex;align-items:center;min-width:0;color:var(--text-subdued,#b3b3b3);font-size:14px;white-space:nowrap;overflow:hidden}
+  .aif-arth{display:grid;grid-template-columns:var(--aif-grid);align-items:center;height:32px;border:1px solid transparent}
   .aif-colh{cursor:pointer;user-select:none;gap:4px}
   .aif-colh:hover{color:var(--text-base,#fff)}
   .aif-colh.on{color:#1ed760}
@@ -4054,17 +4077,87 @@
   const fmtDate = (d) => d || "";
   let colsQueued = false;
   function scheduleCols() { if (colsQueued) return; colsQueued = true; (window.requestAnimationFrame || ((f) => setTimeout(f, 16)))(() => { colsQueued = false; try { applyCols(); } catch (e) { WARN("发行日期列出错", e); } }); }
-  // 音乐人主页的「热门」列表：没有表头，只加日期，不能排序（作品列表页 /artist/x/discography 自带日期，不处理）
+  // 音乐人主页的「热门」列表：没有表头，自己加一行只有「发行日期」的（作品列表页 /artist/x/discography 自带日期，不处理）
   const isArtistPage = () => /^\/artist\/[^/]+\/?$/.test(Platform.History.location?.pathname || "");
   function clearCols(grid) {
     if (!grid.hasAttribute("data-aif-grid")) return;
     grid.removeAttribute("data-aif-grid");
-    grid.querySelectorAll(".aif-col").forEach((el) => el.remove());
+    grid.querySelectorAll(".aif-col,.aif-arth").forEach((el) => el.remove());
+  }
+  // 从 React 数据里找「热门」列表的地址、缓存和读列表的接口
+  function artistListOf(grid) {
+    const out = { uri: null, cache: null };
+    try {
+      const fk = Object.keys(grid).find((k) => k.startsWith("__reactFiber$"));
+      let f = fk ? grid[fk] : null;
+      for (let d = 0; f && d < 40; d++, f = f.return) {
+        const pr = f.memoizedProps || {};
+        const u = pr.value?.list?.uri || pr.list?.uri;
+        if (!out.uri && typeof u === "string") out.uri = u;
+        if (!out.cache && typeof pr.itemsCache?.invalidateCache === "function") out.cache = pr.itemsCache;
+        if (!listApi) for (let c = f.dependencies?.firstContext; c && !listApi; c = c.next) {
+          for (let reg = c.memoizedValue; typeof reg?._map?.keys === "function" && !listApi; reg = reg._parents?.[0]) {
+            const k = [...reg._map.keys()].find((x) => (x?.description || x) === "ListPlatformAPI");
+            if (k) listApi = c.memoizedValue.resolve(k);
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+  async function toggleArtistSort(grid) {
+    const { uri, cache } = artistListOf(grid);
+    if (!uri || !cache || !hookListApi()) {
+      WARN("音乐人热门排序：", { uri, cache: !!cache, api: !!listApi });
+      notify("这个版本的 Spotify 不支持给音乐人的热门歌曲排序", true); return;
+    }
+    const cur = viewSorts.get(uri);
+    if (cur && cur.dir === "asc") { viewSorts.delete(uri); viewLast.delete(uri); notify("已恢复原来的顺序"); }
+    else if (cur) cur.dir = "asc";
+    else {
+      installHooks();
+      let need;
+      try { need = (await allListItems(uri)).map((it) => it.uri).filter((u) => isTrackUri(u) && dateOf(u) === null); }
+      catch (e) { notify("读取热门歌曲失败：" + e.message, true); return; }
+      if (need.length) {
+        notify(`正在获取 ${need.length} 首歌的发行日期…`);
+        need.forEach(needDate);
+        for (let i = 0; i < 300 && need.some((u) => dateOf(u) === null); i++) await sleep(200);
+      }
+      viewSorts.set(uri, { dir: "desc", cache: new Map() });
+    }
+    sortedGrids.add(grid);
+    cache.invalidateCache();
+    scheduleCols();
+  }
+  const sortedGrids = new WeakSet(); // 已经按当前排序刷新过的列表
+  function artistHeader(grid, cellRow, col) {
+    const { uri, cache } = artistListOf(grid);
+    const so = uri && viewSorts.get(uri);
+    // 离开主页再回来，Spotify 先用原顺序显示：每个新列表只补刷新一次
+    if (so && cache && !sortedGrids.has(grid)) { sortedGrids.add(grid); cache.invalidateCache(); }
+    let bar = grid.querySelector(":scope > .aif-arth");
+    if (!bar) {
+      bar = document.createElement("div"); bar.className = "aif-arth";
+      const cs = getComputedStyle(cellRow);
+      bar.style.padding = `0 ${cs.paddingRight || 0} 0 ${cs.paddingLeft || 0}`; bar.style.columnGap = cs.columnGap;
+      const h = document.createElement("div"); h.className = "aif-col aif-colh"; h.setAttribute("role", "columnheader");
+      h.addEventListener("click", (e) => { e.stopPropagation(); toggleArtistSort(grid); });
+      bar.appendChild(h);
+    }
+    if (grid.firstChild !== bar) grid.insertBefore(bar, grid.firstChild);
+    const h = bar.firstChild;
+    if (h.style.gridColumnStart !== col) h.style.gridColumnStart = col;
+    const label = `发行日期${so ? (so.dir === "desc" ? " ↓" : " ↑") : " ⇅"}`;
+    if (h.textContent !== label) h.textContent = label;
+    h.classList.toggle("on", !!so);
+    const tip = so ? (so.dir === "desc" ? "现在：新的在前。再点一下：旧的在前" : "现在：旧的在前。再点一下：恢复原来的顺序") : "按发行日期排序这位音乐人的热门歌曲（新的在前）";
+    if (h.title !== tip) h.title = tip;
   }
   function applyArtistCols() {
     for (const grid of document.querySelectorAll('.main-view-container .main-trackList-indexable, .main-view-container [role="grid"][aria-colcount]')) {
       if (!settings.showDateColumn || grid.querySelector('[role="columnheader"]:not(.aif-col)')) { clearCols(grid); continue; }
-      let tpl = "";
+      let tpl = "", first = null, col = "";
       for (const row of grid.querySelectorAll('[role="row"]')) {
         const cellRow = row.querySelector(".main-trackList-trackListRow") || row.querySelector('div:has(>[role="gridcell"])') || row;
         const cells = [...cellRow.children].filter((c) => !c.classList.contains("aif-col"));
@@ -4074,6 +4167,7 @@
         // 列宽：# | 标题 | 播放次数 | 发行日期 | 时长
         if (!tpl) {
           const mids = cells.length - 3;
+          first = cellRow; col = `var${mids + 1}`;
           tpl = "[index] var(--index-column-width,16px) [first] minmax(120px,4fr) ";
           for (let i = 1; i <= mids; i++) tpl += `[var${i}] minmax(80px,2fr) `;
           tpl += `[var${mids + 1}] minmax(92px,1.2fr) [last] minmax(110px,1fr)`;
@@ -4089,6 +4183,7 @@
       if (!tpl) { clearCols(grid); continue; }
       if (grid.style.getPropertyValue("--aif-grid") !== tpl) grid.style.setProperty("--aif-grid", tpl);
       if (!grid.hasAttribute("data-aif-grid")) grid.setAttribute("data-aif-grid", "1");
+      artistHeader(grid, first, col);
     }
   }
   function applyCols() {
