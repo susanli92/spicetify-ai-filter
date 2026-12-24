@@ -7,7 +7,7 @@
 - **听歌标签**：AI 直接听歌（Spotify 30 秒试听，拿不到就让 Gemini 读 YouTube 上的公开视频），生成以情绪和场景为主的中文标签和一句画面感描述。可以听歌时自动分析、右键歌曲分析，或批量给歌单打标签；标签会出现在筛选页的「场景」里，AI 筛选也会用到。需要 Gemini Key。
 - **音色乐器分析**：让豆包 / OpenAI / Gemini 听正在播放的歌，按「鼓 → 人声 → Lead → Chord → Pad → FX → Bass → 其他」逐类列出用了什么音色的乐器（比如哪种电钢琴、哪种木吉他）。在「正在听」页或右键歌曲使用，需要火山方舟 API Key。
 - **拆开听每种乐器**：「正在听」页有入口，会带上歌名和音色乐器分析，打开[拆开听](https://susanli92.github.io/music-stems/)网页，把本地歌曲拆成一件件乐器单独听。它是独立项目：[music-stems](https://github.com/susanli92/music-stems)。
-- **推荐新歌**：根据筛选结果、整个歌单或正在播放的歌，用 Spotify 电台 + Last.fm 相似歌曲推荐，自动排除歌单里已有和已收藏的歌，可套用当前筛选条件。
+- **推荐新歌**：点播放栏右下角的星星按钮直接打开，默认根据正在播放的歌（也可以选筛选结果或整个歌单），用 Spotify 电台 + Last.fm 相似歌曲推荐，自动排除歌单里已有和已收藏的歌，可以选发行年份（默认 2026）。
 - **数据来源**：Spotify 音频特征、ReccoBeats、Spotify 单曲风格、Spotify 艺人风格、EveryNoise、Last.fm（单曲/艺人）、Deezer、Discogs、MusicBrainz。分析结果缓存在本地。
 
 ## 一键安装

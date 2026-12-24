@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.23
+// VERSION: 0.9.24
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.23";
+  const VERSION = "0.9.24";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -56,7 +56,6 @@
     recUseSpotify: true,
     recUseLastfm: true,
     recExcludeLiked: true,
-    recApplyFilter: true,
     // AI 听歌打标签
     autoTagPlaying: true,       // 听歌时自动分析正在播放的歌
     autoTagAfterSec: 15,        // 播放多少秒后才分析（跳过的歌不浪费额度）
@@ -1937,6 +1936,8 @@
 
   // 给一首歌打标签。返回 tags；会写缓存并更新已分析的歌单
   const tagInflight = new Map();
+  // 比较歌名时去掉括号、版本后缀和标点
+  const cleanT = (t) => String(t || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|- .*$|feat\..*$/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
   async function tagTrack(uri, { force = false, onStep = () => {} } = {}) {
     if (!isTaggable(uri)) throw new Error("这不是歌曲，没法分析");
     const key = tagKeyOf(uri);
@@ -1959,7 +1960,6 @@
           durationMs: lp.durationMs,
         };
         onStep("本地歌曲：去 Spotify 曲库找同一首歌…");
-        const cleanT = (t) => String(t || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|- .*$|feat\..*$/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
         try {
           const hit = localInfo.name ? await searchTrack(localInfo.artists[0] || "", localInfo.name) : null;
           const a = cleanT(hit?.name), b = cleanT(localInfo.name);
@@ -2277,41 +2277,93 @@
     return (j?.similartracks?.track || []).map((t) => ({ artist: t.artist?.name, title: t.name })).filter((x) => x.artist && x.title);
   }
 
-  async function recommend({ seeds, exclude, filter, onProgress, isCancelled }) {
+  // 本地歌曲没有电台：按歌名+艺人在 Spotify 曲库里找同一首来当种子
+  async function radioSeed(rec) {
+    if (isTrackUri(rec.uri)) return rec;
+    if (!String(rec.uri).startsWith("spotify:local:")) return null;
+    const hit = await searchTrack(rec.artists[0]?.name || "", rec.name);
+    const a = cleanT(hit?.name), b = cleanT(rec.name);
+    return hit?.uri && isTrackUri(hit.uri) && a && b && (a.includes(b) || b.includes(a)) ? rawToRecord(hit) : null;
+  }
+
+  // years: [从, 到]，null = 不限。限定年份时一首歌的电台里往往只有几首符合，
+  // 所以不够 REC_TARGET 首就拿已找到的歌继续往外找，最多再找 REC_MAX_HOPS 首的电台。
+  const REC_TARGET = 20, REC_MAX_HOPS = 12;
+  async function recommend({ seeds, exclude, years = [null, null], onProgress, isCancelled }) {
+    const [yFrom, yTo] = years;
+    const byYear = yFrom != null || yTo != null;
+    const skip = new Set([...exclude, ...seeds.map((s) => s.uri)]);
     const cand = new Map();
-    const add = (it, why) => {
-      if (!it?.uri || !isTrackUri(it.uri) || exclude.has(it.uri)) return;
+    const add = (it, why, hop) => {
+      if (!it?.uri || !isTrackUri(it.uri) || skip.has(it.uri)) return;
       const c = cand.get(it.uri);
       if (c) { c.score++; return; }
-      cand.set(it.uri, { raw: it, score: 1, why });
+      cand.set(it.uri, { raw: it, score: 1, why, hop, checked: false, liked: false, meta: null });
+    };
+    const inYears = (c) => {
+      const y = c.meta?.year;
+      return y != null && (yFrom == null || y >= yFrom) && (yTo == null || y <= yTo);
+    };
+    const good = () => [...cand.values()].filter((c) => !c.liked && (!byYear || inYears(c)));
+    // 给新找到的歌补上「是否收藏过」和年份
+    const check = async () => {
+      const added = [...cand.values()].filter((c) => !c.checked);
+      if (!added.length) return;
+      if (settings.recExcludeLiked) {
+        const flags = await likedFlags(added.map((c) => c.raw.uri));
+        for (const c of added) c.liked = !!flags.get(c.raw.uri);
+      }
+      if (byYear) {
+        const cached = await dbGetMany("tracks", added.map((c) => idOf(c.raw.uri)));
+        await pool(added, 8, async (c) => {
+          const id = idOf(c.raw.uri);
+          c.meta = cached.get(id)?.meta || (await fetchTrackMeta(id));
+        }, isCancelled);
+      }
+      for (const c of added) c.checked = true;
     };
     let n = 0;
     for (const s of seeds) {
       if (isCancelled()) break;
       onProgress(`根据「${s.name}」找相似歌 ${++n}/${seeds.length}`);
       if (settings.recUseSpotify) {
-        try { (await spotifyRadio(s.uri)).slice(0, settings.recPerSeed).forEach((it) => add(it, s.name)); } catch (_) {}
+        try {
+          const list = await spotifyRadio(s.uri);
+          (byYear ? list : list.slice(0, settings.recPerSeed)).forEach((it) => add(it, s.name, 0));
+        } catch (_) {}
       }
       if (settings.recUseLastfm && settings.lastfmKey) {
         const sim = await lastfmSimilar(s.artists[0]?.name || "", s.name, Math.min(settings.recPerSeed, 15));
-        await pool(sim, 3, async (x) => { const it = await searchTrack(x.artist, x.title); if (it) add(it, s.name); }, isCancelled);
+        await pool(sim, 3, async (x) => { const it = await searchTrack(x.artist, x.title); if (it) add(it, s.name, 0); }, isCancelled);
       }
     }
-    let list = [...cand.values()];
-    if (settings.recExcludeLiked && list.length) {
-      onProgress("排除你已收藏的歌…");
-      const flags = await likedFlags(list.map((c) => c.raw.uri));
-      list = list.filter((c) => !flags.get(c.raw.uri));
+    if (cand.size) onProgress(byYear ? "查发行年份，排除你已收藏的歌…" : "排除你已收藏的歌…");
+    await check();
+    if (byYear && settings.recUseSpotify) {
+      const used = new Set(seeds.map((s) => s.uri));
+      const dist = (c) => {
+        const y = c.meta?.year;
+        if (y == null) return 999;
+        return yFrom != null && y < yFrom ? yFrom - y : yTo != null && y > yTo ? y - yTo : 0;
+      };
+      let hops = 0;
+      while (good().length < REC_TARGET && hops < REC_MAX_HOPS && !isCancelled()) {
+        // 先用年份最接近的，其次用离原来那首歌最近、出现次数最多的
+        const next = [...cand.values()].filter((c) => !used.has(c.raw.uri))
+          .sort((a, b) => dist(a) - dist(b) || a.hop - b.hop || b.score - a.score).slice(0, Math.min(3, REC_MAX_HOPS - hops));
+        if (!next.length) break;
+        onProgress(`符合年份的有 ${good().length} 首，继续往外找…`);
+        hops += next.length;
+        await pool(next, 3, async (c) => {
+          used.add(c.raw.uri);
+          (await spotifyRadio(c.raw.uri)).forEach((it) => add(it, c.raw.name, c.hop + 1));
+        }, isCancelled);
+        await check();
+      }
     }
-    let records = list.map((c) => Object.assign(rawToRecord(c.raw), { _score: c.score, _why: c.why }));
-    if (filter && isActive(filter) && records.length) {
-      onProgress(`分析推荐结果（${records.length} 首）以套用筛选条件…`);
-      await analyzeRecords(records, (m) => onProgress("推荐结果：" + m), isCancelled, { skipSlow: true });
-      const f = { ...filter, aiPicked: null };
-      records = records.filter((r) => matches(r, f));
-    }
-    records.sort((a, b) => b._score - a._score);
-    return records;
+    return good()
+      .sort((a, b) => a.hop - b.hop || b.score - a.score)
+      .map((c) => Object.assign(rawToRecord(c.raw), { meta: c.meta, _score: c.score, _why: c.why }));
   }
 
   /* ------------------------------------------------------------------ *
@@ -2323,6 +2375,10 @@
   let panelTab = "filter";
   const ui = { gs: "", q: "", pick: false, seed: null, retagConfirm: null };
   let recResults = [];
+  let recBusy = null; // 正在找歌时的进度文字
+  const REC_YEAR_MIN = 1980;
+  const REC_YEAR_MAX = Math.max(2026, new Date().getFullYear());
+  let recYears = [2026, 2026]; // 推荐结果的发行年份，重启 Spotify 后回到默认的 2026
 
   /* ------------------------------------------------------------------ *
    * 界面
@@ -2428,7 +2484,11 @@
   button.className = "aif-btn";
   button.innerHTML = `<span>✨</span><span class="aif-btn-t">AI 筛选</span>`;
   button.title = "AI 筛选：按风格、氛围、BPM、能量、年份等筛选这个歌单";
-  button.addEventListener("click", () => (panel.isConnected ? closePanel() : openPanel()));
+  button.addEventListener("click", () => {
+    if (panelTab === "rec") { panelTab = "filter"; openPanel(); } // 播放栏按钮停在推荐页时，这里仍然打开筛选页
+    else if (panel.isConnected) closePanel();
+    else openPanel();
+  });
 
   injectButton = traced("插入按钮", injectButton); renderPanel = traced("刷新面板", renderPanel);
   renderNowBar = traced("标签条", renderNowBar); positionNowBar = traced("标签条定位", positionNowBar);
@@ -2473,6 +2533,10 @@
   function openPanel() {
     document.body.appendChild(panel);
     renderPanel();
+    autoAnalyze();
+  }
+  function autoAnalyze() {
+    if (panelTab === "rec") return; // 推荐页不需要先分析歌单
     const uri = currentUri();
     if (uri && (!analyses.has(uri) || analyses.get(uri).stale) && !job) startAnalysis(uri);
   }
@@ -2496,11 +2560,12 @@
       <div class="aif-body"></div>
       <div class="aif-foot"></div>`;
     panel.querySelector('[data-a="close"]').onclick = closePanel;
-    panel.querySelectorAll(".aif-tab").forEach((b) => (b.onclick = () => { panelTab = b.dataset.tab; renderPanel(); }));
+    panel.querySelectorAll(".aif-tab").forEach((b) => (b.onclick = () => { const was = panelTab; panelTab = b.dataset.tab; renderPanel(); if (was === "rec") autoAnalyze(); }));
     const body = panel.querySelector(".aif-body");
     const foot = panel.querySelector(".aif-foot");
     if (panelTab === "set") return renderSettings(body, foot);
     if (panelTab === "tag") return renderTag(body, foot, uri, uri ? analyses.get(uri) : null);
+    if (panelTab === "rec") return renderRec(body, foot, uri, uri ? analyses.get(uri) : null);
     if (!uri) { body.innerHTML = `<p class="aif-note">请先打开一个歌单。</p>`; return; }
     const a = analyses.get(uri);
     if (job && job.phase === "fast" && job.uri === uri) { renderProgress(body, foot); return; }
@@ -2512,12 +2577,11 @@
     }
     if (panelTab === "filter") renderFilter(body, foot, uri, a);
     else if (panelTab === "ai") renderAI(body, foot, uri, a);
-    else if (panelTab === "rec") renderRec(body, foot, uri, a);
   }
 
   let progMsg = "", progPct = 0;
   function renderProgress(body, foot) {
-    body.innerHTML = `<p>${esc(progMsg || "准备中…")}</p><div class="aif-prog"><i style="width:${Math.round(progPct * 100)}%"></i></div>
+    body.innerHTML = `<p data-a="progmsg">${esc(progMsg || "准备中…")}</p><div class="aif-prog"><i style="width:${Math.round(progPct * 100)}%"></i></div>
       <p class="aif-note">第一次分析大歌单要几分钟，结果会缓存，下次打开几乎是秒开。</p>`;
     foot.innerHTML = `<button class="aif-ghost" data-a="stop">停止</button>`;
     foot.querySelector('[data-a="stop"]').onclick = () => { if (job) job.cancelled = true; };
@@ -2534,9 +2598,10 @@
       }
       return;
     }
-    const p = panel.querySelector(".aif-body p");
+    const p = panel.querySelector('[data-a="progmsg"]');
+    if (!p) return; // 现在看的不是分析进度页
     const bar = panel.querySelector(".aif-prog i");
-    if (p) p.textContent = msg;
+    p.textContent = msg;
     if (bar) bar.style.width = `${Math.round(progPct * 100)}%`;
   }
 
@@ -3421,49 +3486,96 @@
     if (cmpModal.isConnected) renderCompare();
   }
 
+  function playingRecord() {
+    const it = Spicetify.Player.data?.item;
+    if (!it?.uri) return null;
+    return rawToRecord({ uri: it.uri, name: it.name || it.metadata?.title, artists: it.artists || [{ name: it.metadata?.artist_name }], album: null });
+  }
+  function playingSeedText() {
+    const r = playingRecord();
+    return r ? `正在播放：${[r.name, r.artists.map((x) => x.name).filter(Boolean).join(", ")].filter(Boolean).join(" — ")}` : "正在播放的歌（现在没有在播放）";
+  }
+  // a 可以是空的：没打开歌单、或歌单还没分析时，也能按正在播放的歌推荐
   function renderRec(body, foot, uri, a) {
-    const f = curFilter();
-    const filtered = isActive(f) ? a.records.filter((r) => matches(r, f)) : a.records;
-    const seedMode = ui.seed || (isActive(f) ? "filtered" : "playlist");
+    const f = a ? curFilter() : null;
+    const filtered = a ? (isActive(f) ? a.records.filter((r) => matches(r, f)) : a.records) : [];
+    const seedMode = a ? ui.seed || "playing" : "playing";
+    const seedNote = (mode) => `${mode === "playing" ? "根据这首歌找相似的歌" : `会从里面随机挑 ${settings.recSeedCount} 首做「种子」`}，自动排除${uri ? "歌单里已有的" : ""}${uri && settings.recExcludeLiked ? "和" : ""}${settings.recExcludeLiked ? "你收藏过的" : ""}${uri || settings.recExcludeLiked ? "歌" : "这首歌本身"}。`;
+    const lo = REC_YEAR_MIN, hi = REC_YEAR_MAX;
     body.innerHTML = `
       <div class="aif-sec"><label>根据什么推荐</label>
-        <select class="aif-in" data-a="seed">
-          <option value="filtered" ${seedMode === "filtered" ? "selected" : ""}>当前筛选出的歌（${filtered.length} 首）</option>
-          <option value="playlist" ${seedMode === "playlist" ? "selected" : ""}>整个歌单（${a.records.length} 首）</option>
-          <option value="playing" ${seedMode === "playing" ? "selected" : ""}>正在播放的歌</option>
+        <select class="aif-in" data-a="seed" style="max-width:100%">
+          <option value="playing" ${seedMode === "playing" ? "selected" : ""}>${esc(playingSeedText())}</option>
+          ${a ? `<option value="filtered" ${seedMode === "filtered" ? "selected" : ""}>当前筛选出的歌（${filtered.length} 首）</option>
+          <option value="playlist" ${seedMode === "playlist" ? "selected" : ""}>整个歌单（${a.records.length} 首）</option>` : ""}
         </select>
-        <p class="aif-note">会从里面随机挑 ${settings.recSeedCount} 首做「种子」，自动排除歌单里已有的${settings.recExcludeLiked ? "和你收藏过的" : ""}歌。</p>
+        <p class="aif-note" data-a="seednote">${seedNote(seedMode)}</p>
       </div>
-      <label class="aif-chk"><input type="checkbox" data-a="apf" ${settings.recApplyFilter ? "checked" : ""}>推荐结果也套用当前筛选条件（例如只要 2026 年、只要 120–128 BPM）</label>
-      <div data-a="list">${recResults.map(trackRow).join("") || `<p class="aif-note">点下面的「找新歌」开始。</p>`}</div>`;
-    foot.innerHTML = `<button class="aif-go" data-a="go">找新歌</button>
-      ${recResults.length ? `<button class="aif-ghost" data-a="play">全部播放</button><button class="aif-ghost" data-a="q">加入队列</button><button class="aif-ghost" data-a="save">存为歌单</button>` : ""}`;
-    body.querySelector('[data-a="seed"]').onchange = (e) => (ui.seed = e.target.value);
-    body.querySelector('[data-a="apf"]').onchange = (e) => { settings.recApplyFilter = e.target.checked; saveSettings(); };
+      <div class="aif-sec"><label>发行年份 <span class="aif-val" data-a="recyval"></span></label>
+        <div class="aif-range" data-a="recyear">
+          <div class="aif-rtrack"></div><div class="aif-rfill"></div>
+          <input type="range" min="${lo}" max="${hi}" step="1" value="${recYears[0]}" aria-label="最早年份">
+          <input type="range" min="${lo}" max="${hi}" step="1" value="${recYears[1]}" aria-label="最晚年份">
+        </div>
+      </div>
+      <div data-a="list">${recBusy != null ? `<p class="aif-note">${esc(recBusy)}</p>` : recResults.map(trackRow).join("") || `<p class="aif-note">点下面的「找新歌」开始。</p>`}</div>`;
+    foot.innerHTML = `<button class="aif-go" data-a="go" ${recBusy != null ? "disabled" : ""}>找新歌</button>
+      ${recResults.length && recBusy == null ? `<button class="aif-ghost" data-a="play">全部播放</button><button class="aif-ghost" data-a="q">加入队列</button><button class="aif-ghost" data-a="save">存为歌单</button>` : ""}`;
+    body.querySelector('[data-a="seed"]').onchange = (e) => { ui.seed = e.target.value; body.querySelector('[data-a="seednote"]').textContent = seedNote(ui.seed); };
+    {
+      const box = body.querySelector('[data-a="recyear"]');
+      const [from, to] = box.querySelectorAll("input");
+      const fill = box.querySelector(".aif-rfill"), val = body.querySelector('[data-a="recyval"]');
+      const paint = () => {
+        const [x, y] = recYears;
+        fill.style.left = `${((x - lo) / (hi - lo)) * 100}%`;
+        fill.style.right = `${100 - ((y - lo) / (hi - lo)) * 100}%`;
+        const x0 = x <= lo ? `${lo} 及更早` : x;
+        val.textContent = x <= lo && y >= hi ? "不限" : x === y ? `${x0}` : `${x0} – ${y}`;
+      };
+      // 两个滑块重叠时（默认就是），拖哪个都行：越过另一个就推着它一起走
+      const zFix = () => { from.style.zIndex = recYears[0] > lo ? 3 : 1; to.style.zIndex = 2; };
+      from.oninput = () => { const x = Number(from.value); recYears = [x, Math.max(x, recYears[1])]; to.value = recYears[1]; paint(); };
+      to.oninput = () => { const y = Number(to.value); recYears = [Math.min(y, recYears[0]), y]; from.value = recYears[0]; paint(); };
+      from.onchange = to.onchange = zFix;
+      paint(); zFix();
+    }
     bindTrackRows(body);
     foot.querySelector('[data-a="go"]').onclick = async () => {
+      if (recBusy != null) return;
       const mode = body.querySelector('[data-a="seed"]').value;
-      let seedsSrc = mode === "filtered" ? filtered : a.records;
-      if (mode === "playing") {
-        const it = Spicetify.Player.data?.item;
-        if (!it?.uri) { notify("现在没有在播放的歌", true); return; }
-        seedsSrc = [rawToRecord({ uri: it.uri, name: it.name || it.metadata?.title, artists: it.artists || [{ name: it.metadata?.artist_name }], album: null })];
-      }
-      const seeds = [...seedsSrc].sort(() => Math.random() - 0.5).slice(0, settings.recSeedCount);
-      if (!seeds.length) { notify("没有可以用来推荐的歌", true); return; }
-      const exclude = new Set(a.records.map((r) => r.uri));
-      const list = body.querySelector('[data-a="list"]');
-      const btn = foot.querySelector('[data-a="go"]');
-      btn.disabled = true;
+      const playing = mode === "playing" ? playingRecord() : null;
+      if (mode === "playing" && !playing) { notify("现在没有在播放的歌", true); return; }
+      const setMsg = (m) => {
+        recBusy = m;
+        const list = panelTab === "rec" && panel.querySelector('[data-a="list"]');
+        if (list) list.innerHTML = `<p class="aif-note">${esc(m)}</p>`;
+      };
+      recBusy = "准备中…";
+      renderPanel();
       try {
+        let seeds;
+        if (playing) {
+          const s = await radioSeed(playing);
+          if (!s) throw new Error("Spotify 曲库里找不到正在播放的这首");
+          seeds = [s];
+        } else {
+          const src = mode === "filtered" ? filtered : a.records;
+          seeds = [...src].sort(() => Math.random() - 0.5).slice(0, settings.recSeedCount);
+          if (!seeds.length) throw new Error("没有可以用来推荐的歌");
+        }
+        let have = a ? a.records : [];
+        if (!a && uri) { try { have = await fetchAllRaw(uri); } catch (_) {} }
         recResults = await recommend({
-          seeds, exclude, filter: settings.recApplyFilter ? f : null,
-          onProgress: (m) => { list.innerHTML = `<p class="aif-note">${esc(m)}</p>`; },
+          seeds, exclude: new Set(have.map((r) => r.uri)),
+          years: [recYears[0] <= lo ? null : recYears[0], recYears[1] >= hi ? null : recYears[1]],
+          onProgress: setMsg,
           isCancelled: () => !panel.isConnected,
         });
-        if (!recResults.length) notify("没找到符合条件的新歌，可以放宽筛选条件或换一批种子再试", true);
+        if (!recResults.length && panel.isConnected) notify("没找到符合条件的新歌，可以放宽发行年份或换一首歌再试", true);
       } catch (e) { notify("推荐失败：" + e.message, true); }
-      renderPanel();
+      recBusy = null;
+      if (panelTab === "rec") renderPanel();
     };
     const uris = () => recResults.map((r) => r.uri);
     foot.querySelector('[data-a="play"]')?.addEventListener("click", () => playTracks(uris()));
@@ -3474,6 +3586,12 @@
       catch (e) { notify("新建歌单失败：" + e.message, true); }
     });
   }
+  // 切歌时只换「正在播放」那一项的歌名，不重画整页（避免打断拖滑块、滚动）
+  function updateRecSeed() {
+    const o = panel.isConnected && panelTab === "rec" && panel.querySelector('[data-a="seed"] option[value="playing"]');
+    if (o) o.textContent = playingSeedText();
+  }
+  try { Spicetify.Player.addEventListener("songchange", updateRecSeed); } catch (_) {}
   function trackRow(r) {
     const sub = [r.artists.map((a) => a.name).join(", "), r.meta?.year, r.f?.tempo ? `${r.f.tempo} BPM` : "", r.genres?.slice(0, 2).join(" / ")].filter(Boolean).join(" · ");
     return `<div class="aif-track" data-u="${esc(r.uri)}">
@@ -3648,9 +3766,19 @@
     } catch (e) { notify("清空队列失败：" + e.message, true); }
   }
   const CLEAR_ICON = `<svg role="img" height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M1 3h9v1.5H1zm0 4h9v1.5H1zm0 4h6v1.5H1zm10.47-.53L13 11.94l1.53-1.47 1.06 1.06L14.06 13l1.53 1.53-1.06 1.06L13 14.06l-1.53 1.53-1.06-1.06L11.94 13l-1.53-1.47z"/></svg>`;
+  // 播放栏右下角：直接打开「推荐」页，默认根据正在播放的歌
+  function toggleRec() {
+    if (panel.isConnected && panelTab === "rec") { closePanel(); return; }
+    panelTab = "rec";
+    ui.seed = "playing";
+    openPanel();
+  }
+  const REC_ICON = `<svg role="img" height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6.5 2l1.35 3.65L11.5 7 7.85 8.35 6.5 12 5.15 8.35 1.5 7l3.65-1.35zM12.5 9.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8zM12.5.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>`;
   try {
-    if (Spicetify.Playbar?.Button) new Spicetify.Playbar.Button("清空播放队列", CLEAR_ICON, clearQueue, false, false, true);
-    else WARN("当前 Spicetify 版本没有 Playbar.Button，无法在播放栏加按钮");
+    if (Spicetify.Playbar?.Button) {
+      new Spicetify.Playbar.Button("清空播放队列", CLEAR_ICON, clearQueue, false, false, true);
+      new Spicetify.Playbar.Button("AI 推荐：根据正在播放的歌找新歌", REC_ICON, toggleRec, false, false, true);
+    } else WARN("当前 Spicetify 版本没有 Playbar.Button，无法在播放栏加按钮");
   } catch (e) { WARN("播放栏按钮添加失败", e); }
 
   // 方便调试：在 DevTools 里用 window.AIFilter 查看
