@@ -43,6 +43,10 @@ for (const [item, ctx, page, re] of [
   [null, null, "/", /没有在放歌/],
 ]) { n = await run(item, ctx, page); assert.match(n, re); assert.equal(moves.length, 0); }
 
+// 从排序后的列表放的：真实歌单在 index.pageURI 里
+lists = start(); moves = []; loc.pathname = "/"; Player.data = { item: t("c", "3"), context: { uri: "spotify:internal:ai-filter" }, index: { pageURI: "spotify:playlist:P1" } };
+await btn(); assert.equal(order("P1"), "3124"); lists = start();
+
 fail = true; n = await run(t("c", "3"), "spotify:playlist:P1"); assert.match(n, /失败：boom/); fail = false;
 let go; hold = new Promise((r) => (go = r)); const first = run(t("c", "3"), "spotify:playlist:P1"); await btn(); go(); await first; // 连点两下只移一次
 assert.equal(moves.length, 1); assert.equal(order("P1"), "3124");

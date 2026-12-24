@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.31
+## 当前版本：v0.9.32
 
 ## 文件
 
@@ -67,6 +67,9 @@
   - 原函数在加载时**只记一次**（`ORIG_*`），之后一直直接调用原函数，不在别的插件外面一层层再包。v0.9.1 之前曾和 Sort-Play 互相套娃，导致越来越卡。
   - 有筛选或排序时，有一个看门狗检查接管是否被别的插件覆盖，被覆盖就重新接上，但一分钟最多 5 次。
   - 「已点赞的歌曲」统一写成 `spotify:user:@me:collection`（见 `canon()`）。v0.9.5 才接管 `LibraryAPI.getTracks`。**点赞页筛选还没得到用户确认能正常显示**，不行就让用户发诊断信息，看 Spotify 实际用了哪个接口。
+- **按排好的顺序播放**（v0.9.32，`playInOrder()`）：上下文地址用自己的 `spotify:internal:ai-filter`，**不能写真实歌单地址，也不能带 `url`**，否则 Spotify 会自己重读歌单、忽略 `pages`，按原顺序放。真实地址放在页的 `metadata.page_uri`，Spotify 读成 `state.index.pageURI`，歌单页靠它认出正在播放（高亮、暂停按钮），`moveNowToTop()` 也靠它找歌单。
+  - 依据：用户按日期排序后播放，用 Spotify 连接器读到的队列就是歌单原顺序；再对照用户电脑上的 `xpui-modules.js`（`play`、`dO`、`db`）。Sort-Play 也用自己的地址。
+  - 播放 2.5 秒后 `checkOrder()` 核对接下来的歌，结果在诊断信息的 `order` 里；随机播放开着时会提示。
 - **刷新原生列表**：通过 React fiber 找到 `itemsCache.invalidateCache()` 调用；找不到就发 `update` 事件。
 - **Spotify 内部数据接口**：
   - `spclient metadata/4/track/{hex}`：日期、ISRC、热度、试听 `file_id`
@@ -125,7 +128,7 @@
 ```
 cd tests
 npm install        # 第一次需要（jsdom、fake-indexeddb）
-npm test           # 依次跑 sounds / test / liked / queue / top / rec / artist / persist
+npm test           # 依次跑 sounds / test / liked / queue / top / order / rec / artist / persist
 ```
 
 - `sounds.mjs`：音色角色分组、特点、筛选、收起（断言式，几秒跑完）。
@@ -133,6 +136,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / rec / artis
 - `liked.mjs`：点赞页（包括 `LibraryAPI.getTracks` 那条路径），以及「只自动分析已收藏的歌」。
 - `queue.mjs`：清空播放队列按钮。
 - `top.mjs`：把正在听的歌移到歌单最顶（断言式）。
+- `order.mjs`：按日期排序后播放的顺序，模拟了 Spotify「真实歌单地址就忽略 pages」的行为（断言式）。
 - `rec.mjs`：播放栏「AI 推荐」按钮、默认当前歌曲、发行年份滑块、不够时继续往外找。
 - `artist.mjs`：音乐人主页的发行日期和排序（断言式）。
 - `persist.mjs`：localStorage 被清空后，设置能从 IndexedDB 恢复。
@@ -142,6 +146,7 @@ npm test           # 依次跑 sounds / test / liked / queue / top / rec / artis
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
+  - 按发行日期排序（和筛选）后播放，下一首对不对、歌单页的高亮和暂停按钮正不正常（v0.9.32，可以用 Spotify 连接器的 `get_queue` 直接核对）
   - 「移到歌单最顶」在真实 Spotify 里能不能移动、移动后接下来播哪首（v0.9.29，测试是模拟接口）
   - 音色角色分得准不准、特点写得好不好；旧标签按名称归组有没有归错（v0.9.25，测试是模拟接口）
   - 点音色、风格去 Splice，在用户的浏览器里是不是真的一直用同一个标签页（v0.9.27）
