@@ -166,6 +166,8 @@ console.log("QUOTA stop:", notes.filter(n=>String(n).includes("批量打标签")
 try { const t = await w.AIFilter.tagTrack("spotify:track:T21", { force: true }); console.log("QUOTA direct: no error?", JSON.stringify(t).slice(0,120), w.AIFilter.settings.tagProvider, w.AIFilter.settings.doubaoKey); } catch (e) { console.log("QUOTA direct:", e.code, "|", e.message.slice(0, 60)); }
 global.quotaOut = false;
 w.document.querySelector('[data-tab="filter"]').click(); w.document.querySelector('[data-tab="tag"]').click();
+console.log("NOWBAR roles:", [...w.document.querySelectorAll(".aif-nb-roles > .aif-nb-row")].map(x=>x.querySelector(".aif-nb-role").textContent+"="+x.querySelectorAll(".aif-nb-chip").length).join(" "));
+if (process.env.DUMP) fs.writeFileSync(process.env.DUMP, w.document.head.innerHTML + w.document.querySelector(".aif-nowbar").outerHTML);
 w.AIFilter.settings.openaiKey = "sk-test";
 w.document.querySelector('[data-a="cmp"]').click();
 [...w.document.querySelectorAll(".aif-modal label.aif-chip")].find(l=>l.textContent.includes("Astra · 少量"))?.click();
