@@ -70,6 +70,7 @@ assert.equal(head(g).textContent, "发行日期 ↓"); assert.equal(years(g), "2
 // 播放顺序跟着排序走
 await w.Spicetify.Platform.PlayerAPI.play({ uri: LIST }, {}, { skipTo: { uri: `spotify:track:${id(8)}`, uid: "u8" } });
 assert.equal(plays.at(-1)[0].pages[0].items.map((t) => t.uid).join(), "u9,u8,u7,u6,u5,u4"); assert.equal(plays.at(-1)[2].skipTo.index, 1);
+assert.equal(plays.at(-1)[0].pages[0].metadata.page_uri, LIST);
 // 离开再回来：仍是排好的，而且只补刷新一次
 refreshed = 0; g = await mount(); await wait(500);
 assert.equal(years(g), "2029,2028,2027,2026,2025"); assert.equal(refreshed, 1);

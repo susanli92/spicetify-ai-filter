@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.31
+// VERSION: 0.9.32
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.31";
+  const VERSION = "0.9.32";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -1445,6 +1445,33 @@
     listApi.getListContents.__aifOrig = ORIG_LIST_CONTENTS;
     return true;
   }
+  // 按我们给的顺序播放。上下文不能写真实的歌单地址：Spotify 会自己重新读那个歌单，忽略 pages，结果按原顺序放。
+  // 所以用自己的地址；真实地址放在 page_uri，歌单页的暂停按钮和正在播放的高亮靠它认（对应 state.index.pageURI）
+  const ORDER_CTX = "spotify:internal:ai-filter";
+  const orderDiag = { last: null };
+  let orderRun = 0;
+  async function playInOrder(realUri, items, origin, opts, metadata) {
+    const list = items.map((t) => ({ uri: t.uri, uid: t.uid ?? "" }));
+    const ctx = { uri: ORDER_CTX, pages: [{ items: list, metadata: { page_uri: realUri } }] };
+    if (metadata) ctx.metadata = metadata;
+    // 来源是 your_library 时，Spotify 会把序号按每页 150 首拆开，我们只有一页
+    const from = origin?.featureIdentifier === "your_library" ? { ...origin, featureIdentifier: "playlist" } : (origin || {});
+    const res = await prevPlay(ctx, from, opts);
+    const run = ++orderRun, at = opts?.skipTo?.index || 0;
+    setTimeout(() => { if (run === orderRun) checkOrder(list, at); }, 2500);
+    return res;
+  }
+  // 播放后核对一次接下来的歌，结果写进诊断信息
+  function checkOrder(list, at) {
+    try {
+      const P = Platform.PlayerAPI, st = P.getState?.();
+      if (st?.context?.uri !== ORDER_CTX) { orderDiag.last = { ok: false, ctx: st?.context?.uri || null }; return; }
+      const next = (P.getQueue?.()?.nextUp || []).slice(0, 5).map((t) => t.uri);
+      const want = list.slice(at + 1, at + 6).map((t) => t.uri);
+      orderDiag.last = { ok: !next.some((u, i) => want[i] && u !== want[i]), shuffle: !!st.shuffle, next, want };
+      if (st.shuffle) notify("随机播放开着，所以不会按列表顺序放。关掉播放栏的随机播放就行");
+    } catch (e) { WARN("核对播放顺序失败", e); }
+  }
   function installHooks() {
     hookListApi();
     if (!PlaylistAPI.getContents.__aif) {
@@ -1488,10 +1515,6 @@
         if (typeof ctxUri === "string" && hasView(canon(ctxUri)) && !(typeof context === "object" && context?.pages)) {
           const items = viewLast.get(canon(ctxUri));
           if (items?.length) {
-            const ctx = typeof context === "string" ? { uri: ctxUri } : { ...context };
-            delete ctx.playlistQueryOptions;
-            ctx.url = `context://${ctxUri}`;
-            ctx.pages = [{ items: items.map((t) => ({ uri: t.uri, uid: t.uid ?? "" })) }];
             const opts = options ? { ...options } : {};
             if (opts.skipTo) {
               const { uid, uri: su } = opts.skipTo;
@@ -1499,7 +1522,7 @@
               if (idx < 0 && su) idx = items.findIndex((t) => t.uri === su);
               if (idx >= 0) opts.skipTo = { ...opts.skipTo, index: idx };
             }
-            return prevPlay(ctx, origin, opts);
+            return playInOrder(ctxUri, items, origin, opts, typeof context === "object" ? context.metadata : undefined);
           }
         }
         return prevPlay.apply(this, arguments);
@@ -1561,9 +1584,9 @@
       for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
     }
     try {
-      const base = prevPlay || Platform.PlayerAPI.play.bind(Platform.PlayerAPI);
       const ctxUri = uri === LIKED ? await likedContextUri() : uri;
-      await base({ uri: ctxUri, url: `context://${ctxUri}`, pages: [{ items: order }] }, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 } });
+      // 顺序（包括随机）已经排好，不要 Spotify 再打乱一次
+      await playInOrder(ctxUri, order, { featureIdentifier: "playlist", referrerIdentifier: "your_library" }, { skipTo: { index: 0 }, shuffle: false });
       notify(`正在播放筛选结果：${order.length} 首${shuffle ? "（随机）" : ""}`);
     } catch (e) {
       WARN("播放筛选结果失败", e);
@@ -3921,7 +3944,7 @@
       if (el.dataset.s === "showNowBar") { nowBarHiddenFor = null; renderNowBar(); }
     }));
     body.querySelector('[data-a="copydiag"]')?.addEventListener("click", () => {
-      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, nowBar: { on: settings.showNowBar, inPage: nowBar.isConnected, rect: (() => { const r = nowBar.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })(), style: nowBar.getAttribute("style"), vh: window.innerHeight, tagged: !!nowTag.tags, hiddenFor: nowBarHiddenFor }, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
+      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, order: orderDiag.last, nowBar: { on: settings.showNowBar, inPage: nowBar.isConnected, rect: (() => { const r = nowBar.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })(), style: nowBar.getAttribute("style"), vh: window.innerHeight, tagged: !!nowTag.tags, hiddenFor: nowBarHiddenFor }, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
       try { Spicetify.copyToClipboard ? Spicetify.copyToClipboard(txt) : navigator.clipboard.writeText(txt); notify("已复制，粘贴给 Claude 就行"); } catch (_) { notify("复制失败", true); }
     });
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
@@ -3974,7 +3997,8 @@
     if (topBusy) return;
     const data = Spicetify.Player?.data, item = data?.item;
     if (!item?.uri) { notify("现在没有在放歌", true); return; }
-    const ctx = data.context?.uri || data.context_uri;
+    let ctx = data.context?.uri || data.context_uri;
+    if (ctx === ORDER_CTX) ctx = data.index?.pageURI || Platform.PlayerAPI?.getState?.()?.index?.pageURI || null; // 从排序/筛选后的列表放的
     // 先看这首歌是从哪个歌单放出来的；不是歌单（或那里没有这首）就看当前打开的歌单
     const cands = [...new Set([plUri(ctx), plUri(currentUri())].filter(Boolean))];
     if (!cands.length) {
