@@ -51,6 +51,23 @@ assert.ok(diff.length <= 2, "插件的 PROD_SYSTEM 改了，stems/ai.js 也要�
 assert.deepEqual(["厚实短尾底鼓（Sampled Acoustic Kick）", "细沙锤（Soft Shaker）（不确定）", "808 Bass", "Rhodes 类电钢琴（Electric Piano / Rhodes）", "底鼓"].map(D.sampleQuery), ["Sampled Acoustic Kick", "Soft Shaker", "808 Bass", "Electric Piano", ""]);
 console.log("AI NOTES ok");
 
+/* 音色本：截哪几秒、分类、搜索、AI 标的「值得记」 */
+const B = await import("../stems/book.js");
+{
+  const pk = D.splitAnalysis("### Lead\n- ★ **亮锯齿 Lead（Supersaw Lead）**：宽 [0:05-0:11]\n- **★ 拨奏（Synth Pluck）**：短\n- **普通（Pad）**：软").other;
+  assert.deepEqual(pk.map((x) => [x.name, !!x.pick, x.start]), [["亮锯齿 Lead（Supersaw Lead）", true, 5], ["拨奏（Synth Pluck）", true, undefined], ["普通（Pad）", false, undefined]]);
+  assert.ok(/★/.test(readFileSync(new URL("../stems/ai.js", import.meta.url), "utf8")) && !/★/.test(trackPrompt("other")));
+  assert.deepEqual([B.bookCat("rest", "拨奏"), B.bookCat("lead", "Synth Pluck"), B.bookCat("bass", "Pluck Bass"), B.bookCat("pad", "x")], ["pluck", "pluck", "bass", "pad"]);
+  assert.deepEqual(B.clipRange(q, q, [3, 9]), [3, 9]);
+  const [s, e] = B.clipRange(q, q, [2, 29]); assert.ok(Math.abs(s - 12) < 0.3 && Math.abs(e - s - 8) < 1e-9, `${s} ${e}`); // 太长就取最响的 8 秒
+  const c = B.cut(q, q, [13, 15]); assert.ok(c[0].length === D.SR * 2 && c[0][0] === 0 && c[1].at(-1) === 0 && c[0][D.SR] === 0.5 && q[D.SR * 13] === 0.5);
+  const r = B.makeSound({ src: "a", name: "温暖铺底（Warm Analog Pad）", cat: "pad", note: "软", song: "晴天", at: 13, track: "other", solo: c, full: c });
+  assert.ok(r.q === "Warm Analog Pad" && r.solo.size === 44 + D.SR * 8 && r.pk.length === 300);
+  assert.equal(B.makeSound({ name: "底鼓", track: "kick", solo: c, full: c }).q, "kick");
+  assert.deepEqual([B.filterBook([r], "", "晴天 WARM").length, B.filterBook([r], "lead", "").length, B.filterBook([r], "pad", "钢琴").length], [1, 0, 0]);
+}
+console.log("BOOK ok");
+
 /* 二次拆分：频谱来回、切块、镲片分长短、音色归类 */
 const N = 44100 * 13, noise = () => Float32Array.from({ length: N }, () => Math.random() - 0.5), nl = noise(), nr = noise();
 const near = (a, b, tol, what) => { let w = 0; for (let i = 0; i < b.length; i++) w = Math.max(w, Math.abs(a[i] - b[i])); assert.ok(w < tol, `${what} 误差 ${w}`); };
@@ -129,5 +146,5 @@ console.log("LIBRARY ok");
 /* 网页文件的版本号要和插件一致，否则浏览器会用到旧文件 */
 const ver = readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8").match(/const VERSION = "([^"]+)"/)[1];
 const vs = ["index.html", "worker.js"].flatMap((f) => readFileSync(new URL(`../stems/${f}`, import.meta.url), "utf8").match(/\?v=[\d.]+/g));
-assert.ok(vs.length === 7 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 和 worker.js 的 ?v= 要改成 ${ver}`);
+assert.ok(vs.length === 8 && vs.every((v) => v === `?v=${ver}`), `stems/index.html 和 worker.js 的 ?v= 要改成 ${ver}`);
 console.log("PAGE VERSION ok");

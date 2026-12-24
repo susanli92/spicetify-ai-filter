@@ -105,6 +105,8 @@ export function splitAnalysis(md) {
     const li = raw.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (/结构/.test(cat) || !li || !cat || /没听到/.test(li[1])) continue;
     let text = li[1].replace(/\*\*/g, "").trim();
+    const pick = /★/.test(text) ? { pick: true } : {}; // AI 标的「最值得记住」
+    text = text.replace(/\s*★\s*/g, "");
     const at = text.match(/\s*[[【(（]\s*((?:\d+:\d\d\s*[-–—~到至]+\s*\d+:\d\d[\s,，、;；]*)+)[\]】)）][。.]?\s*$/); // 末尾的时间点，可能有好几段，第一段最清楚。插件的分析没有
     const spans = at && [...at[1].matchAll(/(\d+):(\d\d)\D+(\d+):(\d\d)/g)].map((m) => [m[1] * 60 + +m[2], m[3] * 60 + +m[4]]);
     const time = at ? { start: spans[0][0], end: spans[0][1], spans } : {};
@@ -117,7 +119,7 @@ export function splitAnalysis(md) {
     else if (/吉他|guitar/i.test(name)) stem = "guitar";
     else if (/钢琴|电钢|piano|rhodes|wurlitzer/i.test(name)) stem = "piano";
     const cutAt = text.search(/[：:]/);
-    out[stem].push({ cat, text, name: cutAt < 0 ? text : text.slice(0, cutAt).trim(), listen: cutAt < 0 ? "" : text.slice(cutAt + 1).trim(), ...time });
+    out[stem].push({ cat, text, name: cutAt < 0 ? text : text.slice(0, cutAt).trim(), listen: cutAt < 0 ? "" : text.slice(cutAt + 1).trim(), ...time, ...pick });
   }
   return out;
 }

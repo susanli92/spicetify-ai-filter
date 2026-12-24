@@ -14,7 +14,7 @@
 - 临时关闭插件：`spicetify config extensions ai-filter.js-` + `spicetify apply`；去掉 `-` 再运行就是重新打开。
 - **绝不**把任何 API Key 写进仓库。Key 只存在用户的 Spotify 里（localStorage + IndexedDB），由插件直接发给各家接口。导出的设置文件含 Key，不能分享。
 
-## 当前版本：v0.9.21
+## 当前版本：v0.9.22
 
 ## 文件
 
@@ -70,7 +70,7 @@
 地址：https://susanli92.github.io/spicetify-ai-filter/stems/ （GitHub Pages，main 分支根目录）。纯静态，没有构建步骤。**仓库改成私有后，免费账号的 Pages 会停掉，网页就打不开。**
 
 - **音频只用用户自己的本地文件**（用户硬盘里约 2000 首）。Spotify 开发者政策禁止把它的音频（包括 30 秒试听）送进机器学习模型，不要改成拿试听来拆。
-- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 / FLAC / M4A 标签和封面、匹配歌名；`spotify.js` 登录（PKCE）、正在播放；`worker.js` 跑模型；`spec.js` 频谱变换和二次拆分；`ai.js` 让 AI 听整首写说明；`mp3.js` 压 MP3（lamejs，从 jsDelivr 加载）；`app.js` 界面；`sw.js` 补多线程响应头。
+- `dsp.js` 切块叠加 / WAV / 解析插件分析；`library.js` 选文件夹、读 ID3 / FLAC / M4A 标签和封面、匹配歌名；`spotify.js` 登录（PKCE）、正在播放；`worker.js` 跑模型；`spec.js` 频谱变换和二次拆分；`ai.js` 让 AI 听整首写说明；`book.js` 音色本；`mp3.js` 压 MP3（lamejs，从 jsDelivr 加载）；`app.js` 界面；`sw.js` 补多线程响应头。
 - **模型**：HT-Demucs 6s（鼓、贝斯、其他、人声、吉他、钢琴），第一次从 Hugging Face 下载 285 MB，存在 Cache API。有 WebGPU 用显卡，否则用处理器多线程。只能用 `kramp/htdemucs-6s-webgpu-onnx`：`StemSplitio` 原版在 onnxruntime-web 里建不起来（`ConstantOfShape` 没有实现，实测）。Lead / Pad / FX 模型分不开，都在「其他」里，所以加了频段、中间/两侧。
 - **二次拆分**（v0.9.18，用户 2026-12-24 要求像插件的音色乐器分析那样细分）：6 轨之后，鼓用 `b33zy/drumsep-v2-onnx`（MIT，168 MB）拆成底鼓、军鼓、通鼓、镲片；人声用 UVR `UVR_MDXNET_KARA_2`（MIT，53 MB，n_fft 5120，输出乘 1.065 是和声，人声减去它是主唱）。镲片再由 `splitCymbals` 按每一下的长短分成短镲、长镲（只是按时间切，同时响的分不开）。二次拆分失败不影响前面 6 轨。
   - 用真实鼓采样拼的 6 套鼓比过：DrumSep 底鼓 17.7 dB、军鼓 7.3、镲片 10.4；LarsNet 是 10.3 / 5.1 / 1.0，而且禁止商用，不要换成它。
@@ -87,6 +87,12 @@
   - `oulianov/bsroformer-lead-synth`：没写许可，而且会把琶音和 Pad 一起留下。
   - Basic Pitch 认音符，再按音高、长短分组做遮罩：比不分还差。
   - 没试的只剩 SAM Audio：能用文字指定要哪种声音，但要用户自己在 Hugging Face 申请权限，small 权重 5.1 GB，输出单声道，不能在网页里跑。没有它拆 Lead / Pad 的测试数据。用户显卡是 RTX 4070 Laptop；第三方包 `sam-audio-infer` 的精简模式写的是 base 2.84 GB、large 6.15 GB 显存。要装东西先等用户同意。
+- **音色本**（v0.9.22，`book.js`；用户 2026-12-24 说最想学的是「一首歌用了什么乐器，对音色有记忆，也有利于找素材」）：顶部「听歌、拆歌 / 音色本」两页切换（`body.inbook`）。
+  - 每条 AI 音色和每一轨都有「收藏」。拖过循环就存那一段，没拖就存 AI 标的第一段或最清楚的 8 秒，超过 16 秒只取最响的 8 秒。`src`（歌名 + 类别 + 音色名）用来判断收藏过没有。
+  - 存在 IndexedDB `stems-book` 的 `sounds` 表，每条带两段 WAV：`solo`（拆出来的）和 `full`（原曲同样几秒），一条约 2 到 3 MB。只在这个浏览器里，清网站数据会丢，还没有导出。
+  - 单独播放时会把轻的音色调响（最多 4 倍），波形也按最大值放大，方便对比。Pluck 只在音色本里单独成一类（`bookCat`）。
+  - AI 提示词多了一条：挑 3 到 5 个最值得记的，前面加 ★，页面上显示「值得记」。以前听过的歌走缓存，没有这个标记，要点「重写说明」。逐轨精听不标。
+  - 下一步（已向用户提议）：听音测验，随机放一段来猜，答错的多出现。
 - **Claude 接口**官方文档只写了文字和图片输入，不能听歌，所以没加进选项。BS-Roformer SW（672 MB）也是同样 6 轨。
 - **歌曲结构**（v0.9.19）：`parseSections` 取出「结构」，`snapSections` 在 AI 给的分界前后 3 秒内找低中高频音量变化最大的地方对齐，变化不明显就不动。波形上方和底部播放栏各有一条，点一段就从那里放。
 - **找类似素材**（v0.9.20，用户 2026-12-24 要求）：每条音色后面的「Splice 找类似 ↗」用括号里的英文名打开 `splice.com/sounds/search/samples?filepath=…`（`q=` 不起作用，实测），在 Splice 那边试听。做不到页面内试听：Splice 官方只有 MCP（`mcp.splice.com/mcp`），登录接口允许跨站，但 `/mcp` 本身不允许，网页连不上；而且它只返回名称和链接，不给试听音频。不要用没公开的接口。Freesound 有正式接口、允许网页直接调用（实测跨站可用），但要用户自己申请 Key，免费只限非商用；用户同意后再加。
@@ -142,6 +148,7 @@ npm test           # 依次跑 test / liked / queue / persist / stems
 ## 待办 / 没定下来的
 
 - 用户还没确认的：
+  - 音色本（v0.9.22）：用着顺不顺手，AI 挑的「值得记」准不准（只用模拟接口测过）
   - 「拆开听」网页：在用户电脑上的速度、真实歌曲的分离效果（特别是军鼓、短镲/长镲、和声）、本地文件匹配准不准、AI 说明和结构写得准不准、逐轨精听是不是比听整首更准（v0.9.21）、三家能不能用（AI 和 Spotify 登录只用模拟接口测过）
   - 音色乐器分析的效果：分类准不准、乐器写得够不够具体（v0.9.14，测试是模拟接口，没用真实模型听过）
   - 点赞页筛选后能不能正常显示（v0.9.5）
