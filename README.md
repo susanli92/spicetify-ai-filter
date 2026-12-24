@@ -8,6 +8,7 @@
 - **音色 / 乐器筛选**：按编曲角色分成 Drums（鼓与打击乐）、Bass（贝斯）、Vocal（人声）、Melody（旋律与和声），保留音色特点，如 Crisp Electronic Pluck（清脆电子拨弦）。各大类都可以点标题收起。点播放栏上方卡片、「正在听」页或模型对比测试里的音色或风格，会在浏览器打开 Splice 搜类似素材，并一直用同一个标签页（要留着「Splice 中转页」）。
 - **音色乐器分析**：让豆包 / OpenAI / Gemini 听正在播放的歌，按「鼓 → 人声 → Lead → Chord → Pad → FX → Bass → 其他」逐类列出用了什么音色的乐器（比如哪种电钢琴、哪种木吉他）。在「正在听」页或右键歌曲使用，需要火山方舟 API Key。
 - **拆开听每种乐器**：「正在听」页有入口，会带上歌名和音色乐器分析，打开[拆开听](https://susanli92.github.io/music-stems/)网页，把本地歌曲拆成一件件乐器单独听。它是独立项目：[music-stems](https://github.com/susanli92/music-stems)。
+- **移到歌单最顶**：点播放栏右下角的向上箭头，把正在听的歌移到它所在歌单的第一首（会真的改歌单顺序，只对你能编辑的歌单有效）。
 - **推荐新歌**：点播放栏右下角的星星按钮直接打开，默认根据正在播放的歌（也可以选筛选结果或整个歌单），用 Spotify 电台 + Last.fm 相似歌曲推荐，自动排除歌单里已有和已收藏的歌，可以选发行年份（默认 2026）。
 - **数据来源**：Spotify 音频特征、ReccoBeats、Spotify 单曲风格、Spotify 艺人风格、EveryNoise、Last.fm（单曲/艺人）、Deezer、Discogs、MusicBrainz。分析结果缓存在本地。
 

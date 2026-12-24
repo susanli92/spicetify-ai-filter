@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.28
+// VERSION: 0.9.29
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.28";
+  const VERSION = "0.9.29";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -3945,10 +3945,52 @@
     ui.seed = "playing";
     openPanel();
   }
+  /* 播放栏右下角：把正在听的歌移到歌单最顶（真的改歌单里的顺序，不是只改显示） */
+  const plUri = (u) => { const m = String(u || "").match(/^spotify:(?:user:[^:]+:)?playlist:([A-Za-z0-9]+)$/); return m ? `spotify:playlist:${m[1]}` : null; };
+  let topBusy = false;
+  async function moveNowToTop() {
+    if (topBusy) return;
+    const data = Spicetify.Player?.data, item = data?.item;
+    if (!item?.uri) { notify("现在没有在放歌", true); return; }
+    const ctx = data.context?.uri || data.context_uri;
+    // 先看这首歌是从哪个歌单放出来的；不是歌单（或那里没有这首）就看当前打开的歌单
+    const cands = [...new Set([plUri(ctx), plUri(currentUri())].filter(Boolean))];
+    if (!cands.length) {
+      const liked = canon(ctx) === LIKED || currentUri() === LIKED;
+      notify(liked ? "「已点赞的歌曲」按点赞时间排，Spotify 不能移动位置" : "这首歌不是从歌单里放的，先打开它所在的歌单再点", true);
+      return;
+    }
+    topBusy = true;
+    try {
+      let uri = null, rows = [], idx = -1;
+      for (const c of cands) {
+        rows = await fetchAllRaw(c); // 歌单本来的顺序，不受筛选和日期排序影响
+        // 同一首歌可能在歌单里出现几次：优先认正在放的那一行
+        idx = item.uid ? rows.findIndex((t) => t.uid === item.uid && t.uri === item.uri) : -1;
+        if (idx < 0) idx = rows.findIndex((t) => t.uri === item.uri);
+        if (idx >= 0) { uri = c; break; }
+      }
+      if (!uri) { notify("歌单里没找到正在放的这首歌", true); return; }
+      let meta = null;
+      try { meta = await PlaylistAPI.getMetadata?.(uri); } catch (_) {}
+      const where = meta?.name ? `「${meta.name}」` : "歌单";
+      const song = item.name || rows[idx].name || "这首歌";
+      if (idx === 0) { notify(`「${song}」已经在${where}最顶了`); return; }
+      if (meta?.permissions?.canEditItems === false) { notify(`${where}不是你能编辑的歌单，没法移动`, true); return; }
+      await PlaylistAPI.move(uri, [{ uid: rows[idx].uid, uri: rows[idx].uri }], { before: "start" });
+      viewFilters.get(uri)?.cache.clear();
+      viewSorts.get(uri)?.cache.clear();
+      refreshNativeView(uri);
+      notify(`已把「${song}」移到${where}最顶（原来第 ${idx + 1} 首）${viewSorts.has(uri) ? "。现在按发行日期排序，取消排序才看得到" : ""}`);
+    } catch (e) { WARN("移到歌单最顶失败", e); notify("移到歌单最顶失败：" + (e?.message || e), true); }
+    finally { topBusy = false; }
+  }
+  const TOP_ICON = `<svg role="img" height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 1.5h12V3H2zM8 4.7l4.6 4.6-1.06 1.06-2.79-2.79V14.5h-1.5V7.57l-2.79 2.79L3.4 9.3z"/></svg>`;
   const REC_ICON = `<svg role="img" height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6.5 2l1.35 3.65L11.5 7 7.85 8.35 6.5 12 5.15 8.35 1.5 7l3.65-1.35zM12.5 9.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8zM12.5.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>`;
   try {
     if (Spicetify.Playbar?.Button) {
       new Spicetify.Playbar.Button("清空播放队列", CLEAR_ICON, clearQueue, false, false, true);
+      new Spicetify.Playbar.Button("把正在听的歌移到歌单最顶", TOP_ICON, moveNowToTop, false, false, true);
       new Spicetify.Playbar.Button("AI 推荐：根据正在播放的歌找新歌", REC_ICON, toggleRec, false, false, true);
     } else WARN("当前 Spicetify 版本没有 Playbar.Button，无法在播放栏加按钮");
   } catch (e) { WARN("播放栏按钮添加失败", e); }
