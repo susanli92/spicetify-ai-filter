@@ -33,7 +33,7 @@ w.eval(fs.readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8"));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, what) => { for (let i = 0; i < 100; i++) { if (f()) return; await wait(100); } assert.fail("等不到：" + what); };
 const P = w.Spicetify.Platform;
-const head = () => w.document.querySelector(".aif-colh");
+const head = () => w.document.querySelector('.aif-colh[data-k="date"]');
 await wait(500); w.document.querySelector(".main-view-container").append(w.document.createElement("i")); // 页面有变化插件才会加列
 await until(head, "发行日期表头");
 const view = async () => (await P.PlaylistAPI.getContents(PL, { offset: 0, limit: 100 })).items.map((t) => t.uid).join();

@@ -47,7 +47,7 @@ assert.equal(dates(g), "2021-03-07");
 assert.equal((g.style.getPropertyValue("--aif-grid").match(/\[/g) || []).length, 4);
 // 在设置里关掉
 w.AIFilter.settings.showDateColumn = false; nav.forEach((f) => f(loc)); await wait(500);
-assert.equal(dates(g), ""); assert.ok(!g.hasAttribute("data-aif-grid"));
+assert.equal(dates(g), "");
 w.AIFilter.settings.showDateColumn = true;
 // 作品列表页不处理
 loc.pathname = "/artist/A1/discography/all"; g = show(rowHtml(1)); await wait(400);
@@ -62,7 +62,7 @@ const mount = async () => { // 模拟 Spotify：页面只显示前 5 首；刷�
   await wait(1000); return grid;
 };
 const years = (x) => dates(x).replace(/-03-07/g, "");
-const head = (x) => x.querySelector(".aif-colh");
+const head = (x) => x.querySelector('.aif-colh[data-k="date"]');
 g = await mount();
 assert.equal(head(g).textContent, "发行日期 ⇅"); assert.equal(years(g), "2024,2026,2025,2029,2027");
 head(g).click(); await wait(1200);
