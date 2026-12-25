@@ -6,7 +6,7 @@ const dom = new JSDOM(`<body></body>`, { url: "https://xpui.app.spotify.com/", r
 const w = dom.window; w.indexedDB = globalThis.indexedDB;
 const btns = {}, notes = [], radios = [], song = []; let analyzed = 0;
 // 歌曲 T(n) 的电台是 T(n*10+1)…T(n*10+9)；个位数是 9 的歌是 2026 年，其余是 2016–2023 年
-const tr = (n) => ({ uri: `spotify:track:${String(n).padStart(22, "0")}`, name: "Song " + n, artists: [{ name: "Art", uri: "spotify:artist:A" }], album: null });
+const tr = (n) => ({ uri: `spotify:track:${String(n).padStart(22, "0")}`, name: "Song " + n, artists: [{ name: "Art" + n, uri: "spotify:artist:A" + n }], album: null });
 const numOf = (u) => +u.split(":").pop();
 const yearOf = (n) => (n % 10 === 9 ? 2026 : 2015 + (n % 10));
 const b62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -19,7 +19,7 @@ w.Spicetify = { showNotification: (m) => notes.push(m), CosmosAsync: { get: asyn
     LibraryAPI: { contains: async (...u) => u.map((x) => numOf(x) === 39) },
     AuthorizationAPI: { getState: async () => ({ token: { accessToken: "tok", accessTokenExpirationTimestampMs: Date.now() + 1e6 } }) },
     PlaylistAPI: { getEvents: () => ({ addListener() {} }), getContents: async (u) => {
-      if (!u.includes("RADIO")) { analyzed++; return { items: [], totalLength: 0 }; }
+      if (!u.includes("RADIO")) { if (!u.includes("collection")) analyzed++; return { items: [], totalLength: 0 }; }
       const n = +u.split("RADIO")[1]; radios.push(n);
       return { items: [tr(n), ...Array.from({ length: 9 }, (_, i) => tr(n * 10 + i + 1))] };
     } },

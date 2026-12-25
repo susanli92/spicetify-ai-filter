@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.34
+// VERSION: 0.9.35
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.34";
+  const VERSION = "0.9.35";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2482,84 +2482,163 @@
     return hit?.uri && isTrackUri(hit.uri) && a && b && (a.includes(b) || b.includes(a)) ? rawToRecord(hit) : null;
   }
 
+  // 选歌：候选来自种子歌的电台和 Last.fm，再按「像不像种子、大家认不认可、合不合你口味」打分。
   // years: [从, 到]，null = 不限。限定年份时一首歌的电台里往往只有几首符合，
-  // 所以不够 REC_TARGET 首就拿已找到的歌继续往外找，最多再找 REC_MAX_HOPS 首的电台。
-  const REC_TARGET = 20, REC_MAX_HOPS = 12;
-  async function recommend({ seeds, exclude, years = [null, null], onProgress, isCancelled }) {
+  // 不够 REC_TARGET 首就再读电台里最像种子的那几首歌的电台，最多 REC_MAX_HOPS 首。
+  // 只往外走一层：再远就和原来那首歌没关系了（v0.9.34 及以前会一直走下去，而且只看年份，越找越偏）。
+  const REC_TARGET = 20, REC_MAX_HOPS = 12, REC_CAP = 50, REC_PER_ARTIST = 2;
+  const REC_MIN_SIM = [0.3, 0.55]; // 第 0 层（种子自己的电台）只去掉明显不像的，第 1 层要求更严
+  let recDiag = null;
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const wavg = (parts) => {
+    const l = parts.filter(([v]) => v != null), w = l.reduce((t, x) => t + x[1], 0);
+    return w ? l.reduce((t, [v, k]) => t + v * k, 0) / w : null;
+  };
+  // 声音接近程度 0-1：BPM（半速 / 倍速算一样）、能量、情绪值、舞动、原声度。缺数据返回 null
+  function soundSim(a, b) {
+    if (!a || !b) return null;
+    const near = (k, range) => (a[k] == null || b[k] == null ? null : clamp01(1 - Math.abs(a[k] - b[k]) / range));
+    const bpm = a.tempo && b.tempo ? clamp01(1 - Math.min(...[0.5, 1, 2].map((m) => Math.abs((b.tempo * m) / a.tempo - 1))) / 0.2) : null;
+    return wavg([[bpm, 0.3], [near("energy", 50), 0.25], [near("valence", 60), 0.2], [near("dance", 50), 0.15], [near("acoustic", 60), 0.1]]);
+  }
+  // 风格接近程度 0-1：种子排在前面的风格更重要；同名算 1，只共用一个词（tech house / house）算一半
+  function genreSim(a, b) {
+    if (!a?.length || !b?.length) return null;
+    const words = new Set(b.flatMap((g) => g.split(/[\s-]+/)));
+    return wavg(a.slice(0, 6).map((g, i) => [b.includes(g) ? 1 : g.split(/[\s-]+/).some((w) => w.length > 2 && words.has(w)) ? 0.5 : 0, 1 / Math.sqrt(i + 1)]));
+  }
+  // 同一首歌的不同发行（单曲 / 专辑 / Extended）算一首，别人的 remix 另算
+  const songKey = (r) => {
+    const mix = String(r.name || "").match(/([^()[\]-]*)\bremix/i);
+    return `${cleanT(r.name)}|${String(r.artists?.[0]?.name || "").toLowerCase()}|${mix ? mix[1].trim().toLowerCase() : ""}`;
+  };
+  // 点赞歌曲里出现过的歌手，用来判断口味。只存在内存里，半小时读一次
+  let likedArtists = { at: 0, set: new Set() };
+  async function getLikedArtists() {
+    if (Date.now() - likedArtists.at < 30 * 60000) return likedArtists.set;
+    const items = await Promise.race([fetchAllRaw(LIKED), sleep(8000).then(() => null)]).catch(() => null);
+    if (items) likedArtists = { at: Date.now(), set: new Set(items.flatMap((t) => (t.artists || []).map((x) => x.uri)).filter(Boolean)) };
+    return likedArtists.set;
+  }
+  // 给记录补上元数据；full = 连音频特征和单曲风格一起补。读写和分析歌单共用同一份缓存
+  async function recInfo(recs, full, isCancelled) {
+    const cached = await dbGetMany("tracks", recs.map((r) => r.id));
+    const dirty = new Set();
+    for (const r of recs) {
+      const c = cached.get(r.id);
+      r.meta = r.meta || c?.meta || null; r.f = r.f || c?.f || null; r.genresBy = { ...(c?.genresBy || {}), ...r.genresBy };
+    }
+    await pool(recs.filter((r) => !r.meta), 12, async (r) => { r.meta = await fetchTrackMeta(r.id); if (r.meta) dirty.add(r); }, isCancelled);
+    if (full) {
+      if (settings.srcSpotifyFeatures) await pool(recs.filter((r) => !r.f), 12, async (r) => { r.f = await fetchSpotifyFeatures(r.id); if (r.f) dirty.add(r); }, isCancelled);
+      const need = settings.srcSpotifyTrack ? recs.filter((r) => !r.genresBy.spotifyTrack) : [];
+      if (need.length && !isCancelled()) {
+        const m = await fetchSpotifyTrackGenres(need.map((r) => r.uri));
+        for (const r of need) if (m.has(r.uri)) { r.genresBy.spotifyTrack = m.get(r.uri); dirty.add(r); }
+      }
+      recs.forEach(finalizeRecord);
+    }
+    for (const r of dirty) pendingWrites.tracks.push([r.id, { ...(cached.get(r.id) || {}), meta: r.meta, f: r.f, genresBy: r.genresBy, ts: Date.now() }]);
+    await flushWrites();
+  }
+  async function recommend({ seeds, exclude, have = [], years = [null, null], onProgress, isCancelled }) {
     const [yFrom, yTo] = years;
     const byYear = yFrom != null || yTo != null;
     const skip = new Set([...exclude, ...seeds.map((s) => s.uri)]);
+    const skipSongs = new Set([...have, ...seeds].map(songKey));
     const cand = new Map();
-    const add = (it, why, hop) => {
+    const add = (it, hop) => {
       if (!it?.uri || !isTrackUri(it.uri) || skip.has(it.uri)) return;
       const c = cand.get(it.uri);
-      if (c) { c.score++; return; }
-      cand.set(it.uri, { raw: it, score: 1, why, hop, checked: false, liked: false, meta: null });
+      if (c) { c.hits++; return; }
+      const r = rawToRecord(it);
+      if (skipSongs.has(songKey(r))) return;
+      cand.set(it.uri, { r, hits: 1, hop, checked: false, scored: false, liked: false, sim: null, score: 0 });
     };
-    const inYears = (c) => {
-      const y = c.meta?.year;
-      return y != null && (yFrom == null || y >= yFrom) && (yTo == null || y <= yTo);
+    // 离要求的年份差几年；没有年份的当作很远
+    const yearGap = (c) => {
+      const y = c.r.meta?.year;
+      if (!byYear) return 0;
+      if (y == null) return 99;
+      return yFrom != null && y < yFrom ? yFrom - y : yTo != null && y > yTo ? y - yTo : 0;
     };
-    const good = () => [...cand.values()].filter((c) => !c.liked && (!byYear || inYears(c)));
-    // 给新找到的歌补上「是否收藏过」和年份
+    const usable = (c) => !c.liked && yearGap(c) === 0;
+    const seedRecs = seeds.map((s) => Object.assign(rawToRecord(s), { uri: s.uri, album: s.album, meta: s.meta, f: s.f, genresBy: { ...(s.genresBy || {}) } }));
+    const likedArt = getLikedArtists();
+    const seedInfo = recInfo(seedRecs, true, isCancelled);
+    let taste = new Set();
+    const rate = (c) => {
+      let best = null;
+      for (const s of seedRecs) {
+        const sound = soundSim(s.f, c.r.f), genre = genreSim(s.genres, c.r.genres), sim = wavg([[sound, 1], [genre, 1]]);
+        if (!best || (sim ?? -1) > (best.sim ?? -1)) best = { s, sound, genre, sim };
+      }
+      Object.assign(c, { sound: best.sound, genre: best.genre, sim: best.sim });
+      // 热度只和种子比：种子本身冷门时，冷门歌不吃亏
+      const pop = c.r.meta?.popularity, sp = best.s.meta?.popularity;
+      const popScore = pop == null ? null : clamp01(pop / Math.max(15, Math.min(60, sp ?? 40)));
+      c.fav = c.r.artists.some((a) => taste.has(a.uri));
+      c.score = wavg([[c.sim ?? 0.5, 0.7], [Math.min(1, c.hits / 3), 0.15], [popScore, 0.15]]) + (c.fav ? 0.08 : 0) - c.hop * 0.08;
+    };
+    const canJudge = () => seedRecs.some((s) => s.f || s.genres.length);
+    const fits = (c) => (c.sim != null ? c.sim >= REC_MIN_SIM[c.hop] : c.hop === 0 || c.hits > 1 || !canJudge());
+    const picked = () => {
+      const perArtist = new Map(), songs = new Set(), out = [];
+      for (const c of [...cand.values()].filter((c) => usable(c) && fits(c)).sort((a, b) => b.score - a.score)) {
+        const art = c.r.artists[0]?.uri || c.r.artists[0]?.name || c.r.uri, key = songKey(c.r), n = perArtist.get(art) || 0;
+        if (n >= REC_PER_ARTIST || songs.has(key)) continue;
+        perArtist.set(art, n + 1); songs.add(key); out.push(c);
+      }
+      return out;
+    };
+    // 先查便宜的（收藏、年份），能用的歌和第 0 层的歌（要从里面挑往外找的起点）才查声音和风格
     const check = async () => {
       const added = [...cand.values()].filter((c) => !c.checked);
-      if (!added.length) return;
-      if (settings.recExcludeLiked) {
-        const flags = await likedFlags(added.map((c) => c.raw.uri));
-        for (const c of added) c.liked = !!flags.get(c.raw.uri);
-      }
-      if (byYear) {
-        const cached = await dbGetMany("tracks", added.map((c) => idOf(c.raw.uri)));
-        await pool(added, 8, async (c) => {
-          const id = idOf(c.raw.uri);
-          c.meta = cached.get(id)?.meta || (await fetchTrackMeta(id));
-        }, isCancelled);
-      }
+      const flags = await likedFlags(added.map((c) => c.r.uri));
+      for (const c of added) { c.saved = !!flags.get(c.r.uri); c.liked = settings.recExcludeLiked && c.saved; }
+      await recInfo(added.map((c) => c.r), false, isCancelled);
       for (const c of added) c.checked = true;
+      const need = [...cand.values()].filter((c) => !c.scored && (usable(c) || c.hop === 0));
+      await recInfo(need.map((c) => c.r), true, isCancelled);
+      for (const c of need) c.scored = true;
+      for (const c of cand.values()) if (c.scored) rate(c);
     };
-    let n = 0;
+    let n = 0, radios = 0;
     for (const s of seeds) {
       if (isCancelled()) break;
       onProgress(`根据「${s.name}」找相似歌 ${++n}/${seeds.length}`);
       if (settings.recUseSpotify) {
-        try {
-          const list = await spotifyRadio(s.uri);
-          (byYear ? list : list.slice(0, settings.recPerSeed)).forEach((it) => add(it, s.name, 0));
-        } catch (_) {}
+        try { radios++; (await spotifyRadio(s.uri)).forEach((it) => add(it, 0)); } catch (_) {}
       }
       if (settings.recUseLastfm && settings.lastfmKey) {
         const sim = await lastfmSimilar(s.artists[0]?.name || "", s.name, Math.min(settings.recPerSeed, 15));
-        await pool(sim, 3, async (x) => { const it = await searchTrack(x.artist, x.title); if (it) add(it, s.name, 0); }, isCancelled);
+        await pool(sim, 3, async (x) => { const it = await searchTrack(x.artist, x.title); if (it) add(it, 0); }, isCancelled);
       }
     }
-    if (cand.size) onProgress(byYear ? "查发行年份，排除你已收藏的歌…" : "排除你已收藏的歌…");
+    if (cand.size) onProgress("比较风格和声音，挑出最像的…");
+    await seedInfo;
+    taste = await likedArt;
     await check();
     if (byYear && settings.recUseSpotify) {
-      const used = new Set(seeds.map((s) => s.uri));
-      const dist = (c) => {
-        const y = c.meta?.year;
-        if (y == null) return 999;
-        return yFrom != null && y < yFrom ? yFrom - y : yTo != null && y > yTo ? y - yTo : 0;
-      };
-      let hops = 0;
-      while (good().length < REC_TARGET && hops < REC_MAX_HOPS && !isCancelled()) {
-        // 先用年份最接近的，其次用离原来那首歌最近、出现次数最多的
-        const next = [...cand.values()].filter((c) => !used.has(c.raw.uri))
-          .sort((a, b) => dist(a) - dist(b) || a.hop - b.hop || b.score - a.score).slice(0, Math.min(3, REC_MAX_HOPS - hops));
-        if (!next.length) break;
-        onProgress(`符合年份的有 ${good().length} 首，继续往外找…`);
-        hops += next.length;
-        await pool(next, 3, async (c) => {
-          used.add(c.raw.uri);
-          (await spotifyRadio(c.raw.uri)).forEach((it) => add(it, c.raw.name, c.hop + 1));
-        }, isCancelled);
+      // 往外找的起点：先看像不像种子，你收藏过的优先；年份近的稍微加分（它的电台里新歌多）
+      const from = [...cand.values()].filter((c) => c.hop === 0 && fits(c))
+        .map((c) => ({ c, v: c.score + (c.saved ? 0.1 : 0) - Math.min(10, yearGap(c)) * 0.015 }))
+        .sort((a, b) => b.v - a.v).slice(0, REC_MAX_HOPS).map((x) => x.c);
+      while (from.length && picked().length < REC_TARGET && !isCancelled()) {
+        onProgress(`符合年份又够像的有 ${picked().length} 首，继续找…`);
+        await pool(from.splice(0, 3), 3, async (c) => { radios++; (await spotifyRadio(c.r.uri)).forEach((it) => add(it, 1)); }, isCancelled);
         await check();
       }
     }
-    return good()
-      .sort((a, b) => a.hop - b.hop || b.score - a.score)
-      .map((c) => Object.assign(rawToRecord(c.raw), { meta: c.meta, _score: c.score, _why: c.why }));
+    const res = picked().slice(0, byYear ? REC_CAP : settings.recPerSeed * seeds.length);
+    const all = [...cand.values()], r2 = (x) => (x == null ? null : Math.round(x * 100));
+    recDiag = {
+      at: new Date().toISOString(), years, seeds: seedRecs.slice(0, 8).map((s) => [s.name, s.genres.slice(0, 4), s.f ? [s.f.tempo, s.f.energy, s.f.valence] : null, s.meta?.popularity ?? null]),
+      radios, found: all.length, usable: all.filter(usable).length, unlike: all.filter((c) => usable(c) && !fits(c)).length, likedArtists: taste.size,
+      cols: "歌名,歌手,层,命中,声音,风格,热度,常听歌手,总分",
+      top: res.slice(0, 20).map((c) => [c.r.name, c.r.artists[0]?.name, c.hop, c.hits, r2(c.sound), r2(c.genre), c.r.meta?.popularity ?? null, c.fav, r2(c.score)]),
+    };
+    return res.map((c) => c.r);
   }
 
   /* ------------------------------------------------------------------ *
@@ -2571,6 +2650,7 @@
   let panelTab = "filter";
   const ui = { gs: "", q: "", pick: false, seed: null, retagConfirm: null };
   let recResults = [];
+  let recNote = ""; // 结果太少时说明原因
   let recBusy = null; // 正在找歌时的进度文字
   const REC_YEAR_MIN = 1980;
   const REC_YEAR_MAX = Math.max(2026, new Date().getFullYear());
@@ -3773,7 +3853,7 @@
           <input type="range" min="${lo}" max="${hi}" step="1" value="${recYears[1]}" aria-label="最晚年份">
         </div>
       </div>
-      <div data-a="list">${recBusy != null ? `<p class="aif-note">${esc(recBusy)}</p>` : recResults.map(trackRow).join("") || `<p class="aif-note">点下面的「找新歌」开始。</p>`}</div>`;
+      <div data-a="list">${recBusy != null ? `<p class="aif-note">${esc(recBusy)}</p>` : (recNote ? `<p class="aif-note">${esc(recNote)}</p>` : "") + recResults.map(trackRow).join("") || `<p class="aif-note">点下面的「找新歌」开始。</p>`}</div>`;
     foot.innerHTML = `<button class="aif-go" data-a="go" ${recBusy != null ? "disabled" : ""}>找新歌</button>
       ${recResults.length && recBusy == null ? `<button class="aif-ghost" data-a="play">全部播放</button><button class="aif-ghost" data-a="q">加入队列</button><button class="aif-ghost" data-a="save">存为歌单</button>` : ""}`;
     body.querySelector('[data-a="seed"]').onchange = (e) => { ui.seed = e.target.value; body.querySelector('[data-a="seednote"]').textContent = seedNote(ui.seed); };
@@ -3822,11 +3902,13 @@
         let have = a ? a.records : [];
         if (!a && uri) { try { have = await fetchAllRaw(uri); } catch (_) {} }
         recResults = await recommend({
-          seeds, exclude: new Set(have.map((r) => r.uri)),
+          seeds, have, exclude: new Set(have.map((r) => r.uri)),
           years: [recYears[0] <= lo ? null : recYears[0], recYears[1] >= hi ? null : recYears[1]],
           onProgress: setMsg,
           isCancelled: () => !panel.isConnected,
         });
+        const limited = recYears[0] > lo || recYears[1] < hi;
+        recNote = limited && recResults.length && recResults.length < REC_TARGET ? `这个年份里够像的只找到 ${recResults.length} 首，没有拿不像的歌凑数。把发行年份放宽一点会更多。` : "";
         if (!recResults.length && panel.isConnected) notify("没找到符合条件的新歌，可以放宽发行年份或换一首歌再试", true);
       } catch (e) { notify("推荐失败：" + e.message, true); }
       recBusy = null;
@@ -3983,7 +4065,7 @@
       if (el.dataset.s === "showNowBar") { nowBarHiddenFor = null; renderNowBar(); }
     }));
     body.querySelector('[data-a="copydiag"]')?.addEventListener("click", () => {
-      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, order: orderDiag.last, plays: playsDiag, nowBar: { on: settings.showNowBar, inPage: nowBar.isConnected, rect: (() => { const r = nowBar.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })(), style: nowBar.getAttribute("style"), vh: window.innerHeight, tagged: !!nowTag.tags, hiddenFor: nowBarHiddenFor }, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
+      const txt = JSON.stringify({ ver: VERSION, prevVer: diagPrev.ver, lastBeat: new Date(diagPrev.hb).toISOString(), stuck: diagPrev.inflight, slow: diag.slow, hooks: hookHits, order: orderDiag.last, plays: playsDiag, rec: recDiag, nowBar: { on: settings.showNowBar, inPage: nowBar.isConnected, rect: (() => { const r = nowBar.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })(), style: nowBar.getAttribute("style"), vh: window.innerHeight, tagged: !!nowTag.tags, hiddenFor: nowBarHiddenFor }, views: [...viewFilters.keys(), ...viewSorts.keys()], page: Platform.History.location?.pathname, now: Spicetify.Player?.data?.item?.uri?.slice(0, 40) }, null, 1);
       try { Spicetify.copyToClipboard ? Spicetify.copyToClipboard(txt) : navigator.clipboard.writeText(txt); notify("已复制，粘贴给 Claude 就行"); } catch (_) { notify("复制失败", true); }
     });
     body.querySelectorAll("input[data-k]").forEach((el) => (el.oninput = () => { settings[el.dataset.k] = el.value.trim(); saveSettings(); }));
