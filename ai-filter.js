@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.37
+// VERSION: 0.9.38
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.37";
+  const VERSION = "0.9.38";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2514,10 +2514,10 @@
   };
   // 是不是改编版：remix、别人的 mix / edit、翻唱、现场、不插电、加速 / 降速、伴奏等。
   // 除了一看就是改编的词，只看括号里和「 - 」后面的说明，免得误伤歌名本身（Live Forever、Cover Me）。
-  // Original / Extended Mix、Radio Edit、Remaster 还是原曲，不算
+  // 各种 mix 里只留 Original Mix，Extended / Club 版也不要；Radio Edit、Album Version、Remaster 还是原曲，不算
   const DERIV_ANY = /\bremix|\brmx\b|\bbootleg|\bmash-?up|\bnightcore\b|\bsped[ -]up\b|\bslowed\b|\bkaraoke\b|リミックス|リアレンジ|歌ってみた|리믹스|커버|混音|翻唱|翻自|改编|改編|伴奏/i;
-  const DERIV_NOTE = /\b(re-?work(ed)?|re-?edit(ed)?|re-?fix|re-?imagined|re-?make|re-?recorded|re-?arranged|flip|vip|dub|cover|covered by .+|cover (of|by|version) .*|mixed|acoustic|unplugged|stripped|orchestral|symphonic|instrumental|a cappella|acapella|piano|demo|tribute|8d( audio)?|speed up|reverb|live)$|^(live|acoustic|instrumental|orchestral|piano|stripped|unplugged|mixed|vip|cover) (at|in|from|on|by|of|version|ver|sessions?|performance|mix|edit|take|recording|\d+)\b|\btribute to\b|现场|現場|不插电|加速|降速|ライブ|라이브|어쿠스틱/i;
-  const SAME_SONG = /^((the|original|extended|radio|club|album|single|main|full|full length|long|short|clean|explicit|dirty|video|deluxe|bonus|stereo|mono|digital|\d{4}|remaster(ed)?|7"|12") ?)+(mix|edit|version|ver\.?|cut)$/i;
+  const DERIV_NOTE = /\bextended\b|\bclub (mix|edit|version|cut)$|\b(re-?work(ed)?|re-?edit(ed)?|re-?fix|re-?imagined|re-?make|re-?recorded|re-?arranged|flip|vip|dub|cover|covered by .+|cover (of|by|version) .*|mixed|acoustic|unplugged|stripped|orchestral|symphonic|instrumental|a cappella|acapella|piano|demo|tribute|8d( audio)?|speed up|reverb|live)$|^(live|acoustic|instrumental|orchestral|piano|stripped|unplugged|mixed|vip|cover) (at|in|from|on|by|of|version|ver|sessions?|performance|mix|edit|take|recording|\d+)\b|\btribute to\b|现场|現場|不插电|加速|降速|ライブ|라이브|어쿠스틱/i;
+  const SAME_SONG = /^(the )?original( mix)?$|^((the|original|radio|album|single|main|full|full length|long|short|clean|explicit|dirty|video|deluxe|bonus|stereo|mono|digital|\d{4}|remaster(ed)?|7"|12") ?)+(edit|version|ver\.?|cut)$/i;
   function isDerivative(name) {
     const t = String(name || "").replace(/[’‘]/g, "'");
     if (DERIV_ANY.test(t)) return true;

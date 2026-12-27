@@ -9,10 +9,11 @@ const HOUSE = { tempo: 125, energy: 0.8, valence: 0.6, danceability: 0.8, acoust
 const BALLAD = { tempo: 72, energy: 0.15, valence: 0.15, danceability: 0.3, acousticness: 0.9 };
 // 名字: [编号, 歌手, 年份, 音频, 风格, 热度, 电台]
 const DB = {
-  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav", "Neat (DJ X Remix)", "Neat - Live at Home", "Duet"]],
+  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Radio Edit", "Neat - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav", "Neat (DJ X Remix)", "Neat - Live at Home", "Duet"]],
   OldHouse: [2, "Olda", 2020, HOUSE, ["tech house"], 40, ["Hop1", "Hop1Ballad", "Hop1Old"]],
   New: [3, "Newa", 2026, HOUSE, ["house"], 40, []],
-  "New - Extended Mix": [4, "Newa", 2026, HOUSE, ["house"], 40, []],
+  "Neat - Extended Mix": [20, "Neat", 2026, HOUSE, ["house"], 40, []],
+  "New - Radio Edit": [4, "Newa", 2026, HOUSE, ["house"], 40, []],
   Ballad: [5, "Slow", 2026, BALLAD, ["country"], 90, ["BalladNext"]],
   A1: [6, "Many", 2026, HOUSE, ["house"], 40, []], A2: [7, "Many", 2026, HOUSE, ["house"], 40, []], A3: [8, "Many", 2026, HOUSE, ["house"], 40, []],
   Mine: [9, "Me", 2026, HOUSE, ["tech house"], 40, []],
@@ -61,15 +62,15 @@ w.eval(fs.readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8"));
 for (let i = 0; i < 50 && !w.openRec; i++) await new Promise((r) => setTimeout(r, 100));
 const $ = (s) => w.document.querySelector(s);
 const D = w.AIFilter.isDerivative;
-for (const n of ["Song (X Remix)", "Song - X Remix", "Song [Remixed]", "Song (Someone Edit)", "Song - Kolsch Mix", "Song (VIP Mix)", "Song - VIP", "Song (Cover)", "Song (Cover by Y)", "Song - Live", "Song (Live at Wembley)", "Song - Acoustic Version", "Song (Acoustic)",
+for (const n of ["Let You Go - Extended Mix", "Song (Extended)", "Song - Extended Version", "Song (Extended Edit)", "Song - Club Mix", "Song (Radio Mix)", "Song (2011 Mix)", "Song (X Remix)", "Song - X Remix", "Song [Remixed]", "Song (Someone Edit)", "Song - Kolsch Mix", "Song (VIP Mix)", "Song - VIP", "Song (Cover)", "Song (Cover by Y)", "Song - Live", "Song (Live at Wembley)", "Song - Acoustic Version", "Song (Acoustic)",
   "Song (Sped Up)", "Song - slowed + reverb", "Song (Instrumental)", "Song - Piano Version", "Song (Bootleg)", "Song (X Flip)", "Song (X Rework)", "Song - Mixed", "Song (feat. A) [B Remix]", "晴天（翻唱）", "晴天 (现场版)", "노래 (리믹스)"]) assert(D(n), "应算改编：" + n);
-for (const n of ["Song", "Song (Original Mix)", "Song - Extended Mix", "Song - Radio Edit", "Song (Album Version)", "Song - 2011 Remaster", "Song (feat. Live Band)", "Live Forever", "Song (Live Forever)", "Cover Me", "Edit", "In The Mix", "Losing My Mind (with Elohim)", "Piano Man", "Stay - Again", "晴天"]) assert(!D(n), "不该算改编：" + n);
+for (const n of ["Song", "Song (Original Mix)", "Song - Original", "Song - Radio Edit", "Song (Album Version)", "Song - 2011 Remaster", "Song (feat. Live Band)", "Live Forever", "Song (Live Forever)", "Cover Me", "Edit", "In The Mix", "Losing My Mind (with Elohim)", "Piano Man", "Stay - Again", "晴天"]) assert(!D(n), "不该算改编：" + n);
 w.openRec();
 $('[data-a="go"]').click();
 for (let i = 0; i < 200 && $('[data-a="go"]').disabled; i++) await new Promise((r) => setTimeout(r, 50));
 const got = [...w.document.querySelectorAll(".aif-track")].map((x) => nameOf(x.dataset.u));
 console.log("RECSIM:", got.join(", "), "| radios:", radios.join(", "));
-assert(got.includes("New") !== got.includes("New - Extended Mix"), "同一首歌只出现一次");
+assert(got.includes("New") !== got.includes("New - Radio Edit"), "同一首歌只出现一次");
 for (const k of ["Ballad", "Hop1Ballad", "BalladNext"]) assert(!got.includes(k), "不像的不推：" + k);
 assert(got.includes("Hop1"), "最像的老歌的电台里找到的新歌要有");
 assert(!got.includes("Hop2") && !radios.includes("Hop1") && !radios.includes("Hop1Old"), "只往外走一层");
