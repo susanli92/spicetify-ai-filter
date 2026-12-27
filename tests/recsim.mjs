@@ -1,4 +1,4 @@
-// 推荐的选歌：不像的不推、只往外走一层、同一歌手最多两首、同一首歌不重复、常听的歌手优先（断言式）
+// 推荐的选歌：不像的不推、只往外走一层、同一歌手（含合作）只出现一首、同一首歌不重复、常听的歌手优先（断言式）
 import { JSDOM } from "jsdom";
 import "fake-indexeddb/auto";
 import fs from "fs";
@@ -9,7 +9,7 @@ const HOUSE = { tempo: 125, energy: 0.8, valence: 0.6, danceability: 0.8, acoust
 const BALLAD = { tempo: 72, energy: 0.15, valence: 0.15, danceability: 0.3, acousticness: 0.9 };
 // 名字: [编号, 歌手, 年份, 音频, 风格, 热度, 电台]
 const DB = {
-  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav", "Neat (DJ X Remix)", "Neat - Live at Home"]],
+  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav", "Neat (DJ X Remix)", "Neat - Live at Home", "Duet"]],
   OldHouse: [2, "Olda", 2020, HOUSE, ["tech house"], 40, ["Hop1", "Hop1Ballad", "Hop1Old"]],
   New: [3, "Newa", 2026, HOUSE, ["house"], 40, []],
   "New - Extended Mix": [4, "Newa", 2026, HOUSE, ["house"], 40, []],
@@ -23,11 +23,12 @@ const DB = {
   Hop2: [14, "Farther", 2026, HOUSE, ["tech house"], 40, []],
   BalladNext: [15, "Slower", 2026, BALLAD, ["country"], 90, []],
   "Neat (DJ X Remix)": [17, "Neat", 2026, HOUSE, ["tech house"], 40, []], "Neat - Live at Home": [18, "Neat", 2026, HOUSE, ["tech house"], 40, []],
+  Duet: [19, "Guest & Many", 2026, HOUSE, ["house"], 40, []],
   LikedOne: [16, "Loved", 2022, HOUSE, ["house"], 40, []],
 };
 const byNum = Object.fromEntries(Object.entries(DB).map(([k, v]) => [v[0], k]));
 const uriOf = (k) => `spotify:track:${String(DB[k][0]).padStart(22, "0")}`;
-const tr = (k) => ({ uri: uriOf(k), name: k, artists: [{ name: DB[k][1], uri: "spotify:artist:" + DB[k][1] }], album: null });
+const tr = (k) => ({ uri: uriOf(k), name: k, artists: DB[k][1].split(" & ").map((a) => ({ name: a, uri: "spotify:artist:" + a })), album: null });
 const b62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const fromHex = (h) => { let v = BigInt("0x" + h), s = ""; while (v) { s = b62[Number(v % 62n)] + s; v /= 62n; } return byNum[+s]; };
 const nameOf = (u) => byNum[+u.split(":").pop()];
@@ -73,7 +74,7 @@ for (const k of ["Ballad", "Hop1Ballad", "BalladNext"]) assert(!got.includes(k),
 assert(got.includes("Hop1"), "最像的老歌的电台里找到的新歌要有");
 assert(!got.includes("Hop2") && !radios.includes("Hop1") && !radios.includes("Hop1Old"), "只往外走一层");
 assert(!radios.includes("Ballad"), "不拿不像的歌当起点");
-assert.equal(got.filter((k) => /^A\d/.test(k)).length, 2, "同一歌手最多两首");
+assert.equal(got.filter((k) => /^A\d|Duet/.test(k)).length, 1, "同一歌手只出现一首，合作也算");
 assert(!got.some((k) => k.startsWith("Neat")), "改编版不推");
 assert(!got.includes("Mine"), "已收藏的不推");
 assert.equal(got[0], "Fav", "常听的歌手排前面");
