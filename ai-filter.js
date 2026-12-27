@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.35
+// VERSION: 0.9.36
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.35";
+  const VERSION = "0.9.36";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2512,6 +2512,20 @@
     const mix = String(r.name || "").match(/([^()[\]-]*)\bremix/i);
     return `${cleanT(r.name)}|${String(r.artists?.[0]?.name || "").toLowerCase()}|${mix ? mix[1].trim().toLowerCase() : ""}`;
   };
+  // 是不是改编版：remix、别人的 mix / edit、翻唱、现场、不插电、加速 / 降速、伴奏等。
+  // 除了一看就是改编的词，只看括号里和「 - 」后面的说明，免得误伤歌名本身（Live Forever、Cover Me）。
+  // Original / Extended Mix、Radio Edit、Remaster 还是原曲，不算
+  const DERIV_ANY = /\bremix|\brmx\b|\bbootleg|\bmash-?up|\bnightcore\b|\bsped[ -]up\b|\bslowed\b|\bkaraoke\b|リミックス|リアレンジ|歌ってみた|리믹스|커버|混音|翻唱|翻自|改编|改編|伴奏/i;
+  const DERIV_NOTE = /\b(re-?work(ed)?|re-?edit(ed)?|re-?fix|re-?imagined|re-?make|re-?recorded|re-?arranged|flip|vip|dub|cover|covered by .+|cover (of|by|version) .*|mixed|acoustic|unplugged|stripped|orchestral|symphonic|instrumental|a cappella|acapella|piano|demo|tribute|8d( audio)?|speed up|reverb|live)$|^(live|acoustic|instrumental|orchestral|piano|stripped|unplugged|mixed|vip|cover) (at|in|from|on|by|of|version|ver|sessions?|performance|mix|edit|take|recording|\d+)\b|\btribute to\b|现场|現場|不插电|加速|降速|ライブ|라이브|어쿠스틱/i;
+  const SAME_SONG = /^((the|original|extended|radio|club|album|single|main|full|full length|long|short|clean|explicit|dirty|video|deluxe|bonus|stereo|mono|digital|\d{4}|remaster(ed)?|7"|12") ?)+(mix|edit|version|ver\.?|cut)$/i;
+  function isDerivative(name) {
+    const t = String(name || "").replace(/[’‘]/g, "'");
+    if (DERIV_ANY.test(t)) return true;
+    const notes = [...t.matchAll(/[(\[（【]([^)\]）】]*)/g)].map((m) => m[1]);
+    notes.push(...t.replace(/[(\[（【].*?[)\]）】]/g, "").split(/\s[-–—]\s/).slice(1));
+    return notes.map((x) => x.trim()).some((x) => x && !/^(feat\.?|ft\.?|featuring|with)\s/i.test(x) && !SAME_SONG.test(x)
+      && (DERIV_NOTE.test(x) || /\S\s+(mix|edit|version|ver\.?)$/i.test(x)));
+  }
   // 点赞歌曲里出现过的歌手，用来判断口味。只存在内存里，半小时读一次
   let likedArtists = { at: 0, set: new Set() };
   async function getLikedArtists() {
@@ -2546,9 +2560,10 @@
     const byYear = yFrom != null || yTo != null;
     const skip = new Set([...exclude, ...seeds.map((s) => s.uri)]);
     const skipSongs = new Set([...have, ...seeds].map(songKey));
-    const cand = new Map();
+    const cand = new Map(), derived = new Set();
     const add = (it, hop) => {
       if (!it?.uri || !isTrackUri(it.uri) || skip.has(it.uri)) return;
+      if (isDerivative(it.name)) { derived.add(it.uri); return; }
       const c = cand.get(it.uri);
       if (c) { c.hits++; return; }
       const r = rawToRecord(it);
@@ -2634,7 +2649,7 @@
     const all = [...cand.values()], r2 = (x) => (x == null ? null : Math.round(x * 100));
     recDiag = {
       at: new Date().toISOString(), years, seeds: seedRecs.slice(0, 8).map((s) => [s.name, s.genres.slice(0, 4), s.f ? [s.f.tempo, s.f.energy, s.f.valence] : null, s.meta?.popularity ?? null]),
-      radios, found: all.length, usable: all.filter(usable).length, unlike: all.filter((c) => usable(c) && !fits(c)).length, likedArtists: taste.size,
+      radios, found: all.length, usable: all.filter(usable).length, unlike: all.filter((c) => usable(c) && !fits(c)).length, derived: derived.size, likedArtists: taste.size,
       cols: "歌名,歌手,层,命中,声音,风格,热度,常听歌手,总分",
       top: res.slice(0, 20).map((c) => [c.r.name, c.r.artists[0]?.name, c.hop, c.hits, r2(c.sound), r2(c.genre), c.r.meta?.popularity ?? null, c.fav, r2(c.score)]),
     };
@@ -4692,6 +4707,6 @@
   }, 1500);
   setTimeout(renderNpInfo, 1500);
 
-  window.AIFilter = { version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, cleanTags, soundsOf, spliceQuery, tagPrompt: TAG_SYSTEM };
+  window.AIFilter = { isDerivative, version: VERSION, analyses, filters, viewFilters, settings, matches, facetsOf, finalizeRecord, emptyFilter, tagTrack, cleanTags, soundsOf, spliceQuery, tagPrompt: TAG_SYSTEM };
   LOG(`v${VERSION} 已加载`);
 })();
