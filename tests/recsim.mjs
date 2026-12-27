@@ -9,7 +9,7 @@ const HOUSE = { tempo: 125, energy: 0.8, valence: 0.6, danceability: 0.8, acoust
 const BALLAD = { tempo: 72, energy: 0.15, valence: 0.15, danceability: 0.3, acousticness: 0.9 };
 // 名字: [编号, 歌手, 年份, 音频, 风格, 热度, 电台]
 const DB = {
-  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav"]],
+  Seed: [1, "Seeder", 2024, HOUSE, ["tech house", "house"], 40, ["OldHouse", "New", "New - Extended Mix", "Ballad", "A1", "A2", "A3", "Mine", "Fav", "Neat (DJ X Remix)", "Neat - Live at Home"]],
   OldHouse: [2, "Olda", 2020, HOUSE, ["tech house"], 40, ["Hop1", "Hop1Ballad", "Hop1Old"]],
   New: [3, "Newa", 2026, HOUSE, ["house"], 40, []],
   "New - Extended Mix": [4, "Newa", 2026, HOUSE, ["house"], 40, []],
@@ -22,6 +22,7 @@ const DB = {
   Hop1Old: [13, "Faro", 2025, HOUSE, ["tech house"], 40, ["Hop2"]],
   Hop2: [14, "Farther", 2026, HOUSE, ["tech house"], 40, []],
   BalladNext: [15, "Slower", 2026, BALLAD, ["country"], 90, []],
+  "Neat (DJ X Remix)": [17, "Neat", 2026, HOUSE, ["tech house"], 40, []], "Neat - Live at Home": [18, "Neat", 2026, HOUSE, ["tech house"], 40, []],
   LikedOne: [16, "Loved", 2022, HOUSE, ["house"], 40, []],
 };
 const byNum = Object.fromEntries(Object.entries(DB).map(([k, v]) => [v[0], k]));
@@ -58,6 +59,10 @@ w.fetch = async (url) => {
 w.eval(fs.readFileSync(new URL("../ai-filter.js", import.meta.url), "utf8"));
 for (let i = 0; i < 50 && !w.openRec; i++) await new Promise((r) => setTimeout(r, 100));
 const $ = (s) => w.document.querySelector(s);
+const D = w.AIFilter.isDerivative;
+for (const n of ["Song (X Remix)", "Song - X Remix", "Song [Remixed]", "Song (Someone Edit)", "Song - Kolsch Mix", "Song (VIP Mix)", "Song - VIP", "Song (Cover)", "Song (Cover by Y)", "Song - Live", "Song (Live at Wembley)", "Song - Acoustic Version", "Song (Acoustic)",
+  "Song (Sped Up)", "Song - slowed + reverb", "Song (Instrumental)", "Song - Piano Version", "Song (Bootleg)", "Song (X Flip)", "Song (X Rework)", "Song - Mixed", "Song (feat. A) [B Remix]", "晴天（翻唱）", "晴天 (现场版)", "노래 (리믹스)"]) assert(D(n), "应算改编：" + n);
+for (const n of ["Song", "Song (Original Mix)", "Song - Extended Mix", "Song - Radio Edit", "Song (Album Version)", "Song - 2011 Remaster", "Song (feat. Live Band)", "Live Forever", "Song (Live Forever)", "Cover Me", "Edit", "In The Mix", "Losing My Mind (with Elohim)", "Piano Man", "Stay - Again", "晴天"]) assert(!D(n), "不该算改编：" + n);
 w.openRec();
 $('[data-a="go"]').click();
 for (let i = 0; i < 200 && $('[data-a="go"]').disabled; i++) await new Promise((r) => setTimeout(r, 50));
@@ -69,6 +74,7 @@ assert(got.includes("Hop1"), "最像的老歌的电台里找到的新歌要有")
 assert(!got.includes("Hop2") && !radios.includes("Hop1") && !radios.includes("Hop1Old"), "只往外走一层");
 assert(!radios.includes("Ballad"), "不拿不像的歌当起点");
 assert.equal(got.filter((k) => /^A\d/.test(k)).length, 2, "同一歌手最多两首");
+assert(!got.some((k) => k.startsWith("Neat")), "改编版不推");
 assert(!got.includes("Mine"), "已收藏的不推");
 assert.equal(got[0], "Fav", "常听的歌手排前面");
 assert.match($('[data-a="list"]').textContent, /没有拿不像的歌凑数/);
