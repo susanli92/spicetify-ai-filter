@@ -2,7 +2,7 @@
 // AUTHOR: made with Claude
 // DESCRIPTION: 在歌单页加一个「AI 筛选」按钮：按风格/氛围/情绪/BPM/能量/年份/人声/调性筛选并直接在原歌单里显示，
 //              支持自然语言 AI 筛选、按歌单或筛选结果推荐没听过的新歌。
-// VERSION: 0.9.36
+// VERSION: 0.9.37
 
 (async function AIFilterExtension() {
   "use strict";
@@ -20,7 +20,7 @@
 
   const { Platform } = Spicetify;
   const PlaylistAPI = Platform.PlaylistAPI;
-  const VERSION = "0.9.36";
+  const VERSION = "0.9.37";
   const LOG = (...a) => console.log("[AI Filter]", ...a);
   const WARN = (...a) => console.warn("[AI Filter]", ...a);
   const notify = (msg, isError = false) => {
@@ -2486,7 +2486,7 @@
   // years: [从, 到]，null = 不限。限定年份时一首歌的电台里往往只有几首符合，
   // 不够 REC_TARGET 首就再读电台里最像种子的那几首歌的电台，最多 REC_MAX_HOPS 首。
   // 只往外走一层：再远就和原来那首歌没关系了（v0.9.34 及以前会一直走下去，而且只看年份，越找越偏）。
-  const REC_TARGET = 20, REC_MAX_HOPS = 12, REC_CAP = 50, REC_PER_ARTIST = 2;
+  const REC_TARGET = 20, REC_MAX_HOPS = 12, REC_CAP = 50;
   const REC_MIN_SIM = [0.3, 0.55]; // 第 0 层（种子自己的电台）只去掉明显不像的，第 1 层要求更严
   let recDiag = null;
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -2598,11 +2598,11 @@
     const canJudge = () => seedRecs.some((s) => s.f || s.genres.length);
     const fits = (c) => (c.sim != null ? c.sim >= REC_MIN_SIM[c.hop] : c.hop === 0 || c.hits > 1 || !canJudge());
     const picked = () => {
-      const perArtist = new Map(), songs = new Set(), out = [];
+      const used = new Set(), out = []; // 同一个人只出现一首，合作的歌手也算
       for (const c of [...cand.values()].filter((c) => usable(c) && fits(c)).sort((a, b) => b.score - a.score)) {
-        const art = c.r.artists[0]?.uri || c.r.artists[0]?.name || c.r.uri, key = songKey(c.r), n = perArtist.get(art) || 0;
-        if (n >= REC_PER_ARTIST || songs.has(key)) continue;
-        perArtist.set(art, n + 1); songs.add(key); out.push(c);
+        const people = c.r.artists.map((a) => String(a.name || a.uri || "").trim().toLowerCase()).filter(Boolean);
+        if (people.some((a) => used.has(a))) continue;
+        people.forEach((a) => used.add(a)); out.push(c);
       }
       return out;
     };
